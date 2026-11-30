@@ -1292,7 +1292,7 @@ pub async fn desktop_link_command(app: AppHandle, state: tauri::State<'_, Import
     log("command-finished", &[("action", &action), ("ok", if answer["ok"] == true { "yes" } else { "no" })]);
     // Waking Chrome brought it to the front. For a question (not "open these in Chrome") the person is still working
     // in Hubble, so its window comes back.
-    if woke && !matches!(action.as_str(), "open_url" | "open_tabs" | "open_session" | "request_context_access") {
+    if woke && !matches!(action.as_str(), "open_url" | "open_tabs" | "open_session" | "request_context_access" | "start_ai_handoff") {
         focus_main_window(&app);
     }
     Ok(answer)

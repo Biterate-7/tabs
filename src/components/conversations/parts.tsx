@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { Check, ChevronDown, MoreHorizontal, X } from "lucide-react"
+import { Check, ChevronDown, MessageSquareShare, MoreHorizontal, X } from "lucide-react"
 import { IconButton } from "@/components/ui/icon-button"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -101,6 +101,7 @@ export function FactRow({
   onShowMessage,
   showSource = false,
   note,
+  onUseInAi,
 }: {
   fact: Fact
   record?: ConversationRecord
@@ -111,6 +112,8 @@ export function FactRow({
   showSource?: boolean
   /** One more line about it (why an answer included it). */
   note?: string
+  /** Carry this one into another AI app as an AI Extension of its conversation. */
+  onUseInAi?: () => void
 }) {
   const evidence = fact.evidence[fact.evidence.length - 1]
   const [why, setWhy] = useState(false)
@@ -125,12 +128,22 @@ export function FactRow({
         {fact.openReason === "did-not-work" && <span className="text-meta text-tertiary">· tried, didn&apos;t work yet</span>}
         {fact.supersededBy && <span className="text-meta text-warning">· replaced later</span>}
         <WhyToggle open={why} onToggle={() => setWhy((value) => !value)} label={`Why Hubble thinks this: ${fact.text.slice(0, 60)}`} />
-        {onCorrect && (
+        {(onCorrect || onUseInAi) && (
           <DropdownMenu>
             <DropdownMenuTrigger render={<Button type="button" size="icon-xs" variant="ghost" className="ml-auto" aria-label={`Correct: ${fact.text.slice(0, 60)}`} />}>
               <MoreHorizontal />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-56">
+              {onUseInAi && (
+                <>
+                  <DropdownMenuItem onClick={onUseInAi}>
+                    <MessageSquareShare /> Use in AI…
+                  </DropdownMenuItem>
+                  {onCorrect && <DropdownMenuSeparator />}
+                </>
+              )}
+              {onCorrect && (
+              <>
               <DropdownMenuItem onClick={() => onCorrect({ verdict: "confirmed" })}>
                 <Check /> That&apos;s right
               </DropdownMenuItem>
@@ -145,6 +158,8 @@ export function FactRow({
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => onCorrect({})}>Undo my correction</DropdownMenuItem>
                 </>
+              )}
+              </>
               )}
             </DropdownMenuContent>
           </DropdownMenu>

@@ -43,10 +43,11 @@ import { PROJECT_EVENTS, applyProjectsReport, readProjectsReport, readProjectsSn
 import { aiProviderOf, checkPageRead, conversationIdentityOf, insertIntoComposer, readConversationFromPage } from "../src/ai-pages.js";
 import { createTransferRunner, readTransferRequest, MSG_AI_PERMISSION_ANSWER, MSG_AI_TRANSFER, MSG_AI_TRANSFER_PROGRESS, TRANSFER_PROVIDERS, TRANSFER_TIMING } from "../src/ai-transfer.js";
 import { hubbleTransferStep } from "../src/ai-transfer-page.js";
+import { createHandoffRunner } from "../src/ai-handoff.js";
 import { DESKTOP_LAUNCH_URL, buildDesktopPayload, findDesktop } from "../src/desktop.js";
 import { createDesktopAdd, createDesktopSave } from "../src/desktop-add.js";
 import { buildSessionCapture } from "../src/sessions.js";
-import { CONTEXT_ACTIONS, YOUTUBE_ACTIONS, validateBrowserCommand } from "../src/browser-commands.js";
+import { CONTEXT_ACTIONS, HANDOFF_ACTIONS, YOUTUBE_ACTIONS, validateBrowserCommand } from "../src/browser-commands.js";
 import { YOUTUBE_ACCESS, createYouTubeTranscriptReader, readYouTubeTranscriptFromPage } from "../src/youtube-transcript.js";
 import { createActivityCollector, isPaused, readContextSettings } from "../src/context-activity.js";
 import { activityKeyOf, isDetectable } from "../src/context-sites.js";
@@ -353,7 +354,7 @@ async function handleBrowserCommand({ id, action, args }, sender) {
   }
   // Context detection answers only Hubble's own page (top frame, Hubble's origin) — never a frame or another site.
   // Nor a Hubble tab in a private window: what Chrome keeps for context is the ordinary profile's, never the private one's.
-  if ((CONTEXT_ACTIONS.includes(action) || YOUTUBE_ACTIONS.includes(action)) && (!fromHubblePage(sender) || sender?.tab?.incognito === true)) {
+  if ((CONTEXT_ACTIONS.includes(action) || YOUTUBE_ACTIONS.includes(action) || HANDOFF_ACTIONS.includes(action)) && (!fromHubblePage(sender) || sender?.tab?.incognito === true)) {
     return { id, ok: false, error: "Only Hubble can ask for this." };
   }
   // Which account it is for is Hubble's server's answer, not the page's (context-identity.js). Writes check afresh.
@@ -363,7 +364,7 @@ async function handleBrowserCommand({ id, action, args }, sender) {
     validated.args = { ...validated.args, owner: identity.owner };
   }
 
-  const handler = CONTEXT_HANDLERS[action] ?? YOUTUBE_HANDLERS[action] ?? BROWSER_ACTION_HANDLERS[action];
+  const handler = CONTEXT_HANDLERS[action] ?? YOUTUBE_HANDLERS[action] ?? HANDOFF_HANDLERS[action] ?? BROWSER_ACTION_HANDLERS[action];
   if (!handler) {
     // Unreachable in practice (validateBrowserCommand's allowlist and this
     // handler map are drawn from the same action names), but a defensive
@@ -1305,7 +1306,7 @@ async function handleDesktopCommand({ id, action, args }) {
   if (!DESKTOP_COMMAND_ACTIONS.includes(action)) return { id, ok: false, error: "Hubble Desktop doesn't ask Chrome that." };
   const validated = validateBrowserCommand(action, args);
   if (!validated.ok) return { id, ok: false, error: validated.error };
-  const handler = CONTEXT_HANDLERS[action] ?? YOUTUBE_HANDLERS[action] ?? BROWSER_ACTION_HANDLERS[action];
+  const handler = CONTEXT_HANDLERS[action] ?? YOUTUBE_HANDLERS[action] ?? HANDOFF_HANDLERS[action] ?? BROWSER_ACTION_HANDLERS[action];
   if (!handler) return { id, ok: false, error: `No handler registered for "${action}".` };
   try {
     const commandArgs = CONTEXT_ACTIONS.includes(action) ? { ...validated.args, owner: await ownerForDesktopAccount(validated.args.account) } : validated.args;
@@ -1612,6 +1613,47 @@ const transfers = createTransferRunner({
   log,
   keepAlive: keepWorkerAlive,
 });
+
+// ---- Use in AI from Hubble Desktop (src/ai-handoff.js) ------------------------
+//
+// Hubble Desktop hands a prompt over (start_ai_handoff), the transfer above
+// sends it, and the reply is watched in that tab until the app has finished;
+// Hubble asks where it is (get_ai_handoff) and saves the reply as an AI
+// Extension of the conversation it came from. Only Hubble asks: its page, or
+// Hubble Desktop over the paired link.
+
+const handoffs = createHandoffRunner({
+  transfers,
+  step: async (tabId, name, args) => {
+    const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: hubbleTransferStep, args: [name, args] });
+    return injection?.result;
+  },
+  read: async (tabId, waitMs) => {
+    const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: readConversationFromPage, args: [null, null, waitMs, 0] });
+    return injection?.result;
+  },
+  tabs: {
+    get: (tabId) => chrome.tabs.get(tabId),
+    query: (query) => chrome.tabs.query(query),
+    create: (props) => chrome.tabs.create(props),
+    update: (tabId, props) => chrome.tabs.update(tabId, props),
+  },
+  windows: { update: (windowId, props) => chrome.windows.update(windowId, props) },
+  waitForTab: waitForTabComplete,
+  store: {
+    get: async (key) => (await chrome.storage.session.get(key))?.[key],
+    set: (key, value) => chrome.storage.session.set({ [key]: value }),
+  },
+  now: () => Date.now(),
+  sleep,
+  log,
+  keepAlive: keepWorkerAlive,
+});
+
+const HANDOFF_HANDLERS = {
+  start_ai_handoff: (args) => handoffs.start(args),
+  get_ai_handoff: (args) => handoffs.status(args),
+};
 
 /** Whether a message came from Hubble's own page (its top frame), the only place a transfer may start. */
 function fromHubblePage(sender) {

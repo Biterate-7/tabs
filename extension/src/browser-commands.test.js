@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALLOWED_BROWSER_ACTIONS, CONTEXT_ACTIONS, MAX_SESSION_TABS, isSafeOpenUrl, validateBrowserCommand } from "./browser-commands.js";
+import { ALLOWED_BROWSER_ACTIONS, CONTEXT_ACTIONS, HANDOFF_ACTIONS, MAX_SESSION_TABS, isSafeOpenUrl, validateBrowserCommand } from "./browser-commands.js";
 
 describe("isSafeOpenUrl", () => {
   it("allows http and https urls", () => {
@@ -32,7 +32,7 @@ describe("validateBrowserCommand", () => {
     expect(result.error).toMatch(/unknown or disallowed/i);
   });
 
-  it("exposes exactly the spec's read/open/close/pin/window/history actions, context detection's and YouTube transcripts'", () => {
+  it("exposes exactly the spec's read/open/close/pin/window/history actions, context detection's, YouTube transcripts' and Use in AI's handoff", () => {
     expect([...ALLOWED_BROWSER_ACTIONS].sort()).toEqual(
       [
         "get_context_settings",
@@ -57,8 +57,30 @@ describe("validateBrowserCommand", () => {
         "create_browser_window",
         "read_youtube_transcript",
         "request_youtube_access",
+        "start_ai_handoff",
+        "get_ai_handoff",
       ].sort()
     );
+  });
+
+  describe("Use in AI's handoff", () => {
+    const ID = "aix_0123456789abcdef01234567";
+    it("takes a bounded prompt for one of the four apps, and only an ordinary web address to resume", () => {
+      expect(validateBrowserCommand("start_ai_handoff", { handoffId: ID, provider: "gemini", text: "Hello", extra: "dropped" })).toEqual({ ok: true, args: { handoffId: ID, provider: "gemini", text: "Hello" } });
+      expect(validateBrowserCommand("start_ai_handoff", { handoffId: ID, provider: "gemini", text: "Hello", resumeUrl: "https://gemini.google.com/app/abcdef12" }).args.resumeUrl).toBe("https://gemini.google.com/app/abcdef12");
+      for (const bad of [
+        { handoffId: "short", provider: "gemini", text: "x" },
+        { handoffId: ID, provider: "bard", text: "x" },
+        { handoffId: ID, provider: "gemini", text: "   " },
+        { handoffId: ID, provider: "gemini", text: "x".repeat(200001) },
+        { handoffId: ID, provider: "gemini", text: "x", resumeUrl: "javascript:alert(1)" },
+      ]) {
+        expect(validateBrowserCommand("start_ai_handoff", bad).ok).toBe(false);
+      }
+      expect(validateBrowserCommand("get_ai_handoff", { handoffId: ID })).toEqual({ ok: true, args: { handoffId: ID } });
+      expect(validateBrowserCommand("get_ai_handoff", { handoffId: "../x" }).ok).toBe(false);
+      expect(HANDOFF_ACTIONS).toEqual(["start_ai_handoff", "get_ai_handoff"]);
+    });
   });
 
   describe("context detection's commands", () => {

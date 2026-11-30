@@ -126,8 +126,10 @@ pub const LINK_NUDGE_EVENT: &str = "hubble-link:nudge";
 /// argument is validated again (extension/src/browser-commands.js) before
 /// Chrome is touched. The last two read a saved video's transcript from
 /// YouTube's own page (extension/src/youtube-transcript.js) and ask the person
-/// to let the extension do that.
-pub const LINK_COMMAND_ACTIONS: [&str; 15] = [
+/// to let the extension do that. The handoff pair carries a prompt into an AI
+/// app for Use in AI and asks where it is (extension/src/ai-handoff.js): the
+/// reply comes back in the second one's answer.
+pub const LINK_COMMAND_ACTIONS: [&str; 17] = [
     "list_browser_tabs",
     "list_browser_windows",
     "get_history",
@@ -143,6 +145,8 @@ pub const LINK_COMMAND_ACTIONS: [&str; 15] = [
     "capture_context_conversation",
     "read_youtube_transcript",
     "request_youtube_access",
+    "start_ai_handoff",
+    "get_ai_handoff",
 ];
 /// The longest a command may wait for the extension (a History Dump scan, a permission prompt).
 pub const MAX_COMMAND_TTL: Duration = Duration::from_secs(120);
@@ -151,6 +155,16 @@ pub const AWAKE_WINDOW: Duration = Duration::from_secs(4);
 const MAX_WAITING_COMMANDS: usize = 16;
 /// Arguments are small (a history range, a list of addresses to open, a settings patch).
 const MAX_COMMAND_ARGS_BYTES: usize = 64 * 1024;
+/// Except a handoff's prompt: up to 200,000 characters (the extension's bound), which is more bytes than characters.
+const MAX_HANDOFF_ARGS_BYTES: usize = 1024 * 1024;
+
+fn max_args_bytes(action: &str) -> usize {
+    if action == "start_ai_handoff" {
+        MAX_HANDOFF_ARGS_BYTES
+    } else {
+        MAX_COMMAND_ARGS_BYTES
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -590,7 +604,7 @@ impl Link {
             Value::Object(_) => args,
             _ => return Err("invalid".into()),
         };
-        if args.to_string().len() > MAX_COMMAND_ARGS_BYTES {
+        if args.to_string().len() > max_args_bytes(action) {
             return Err("invalid".into());
         }
         if self.commands.len() >= MAX_WAITING_COMMANDS {
@@ -969,6 +983,12 @@ mod tests {
         }
         assert_eq!(link.queue_command("get_history", json!([1, 2]), ttl, now).err().as_deref(), Some("invalid"));
         assert_eq!(link.queue_command("open_tabs", json!({ "urls": ["x".repeat(MAX_COMMAND_ARGS_BYTES)] }), ttl, now).err().as_deref(), Some("invalid"));
+        // A handoff's prompt may be larger than other arguments (Use in AI), up to its own bound.
+        let prompt = "é".repeat(200_000);
+        let (handoff, _answer) = link.queue_command("start_ai_handoff", json!({ "handoffId": "aix_0123456789abcdef01234567", "provider": "claude", "text": prompt }), ttl, now).unwrap();
+        assert_eq!(link.queue_command("start_ai_handoff", json!({ "text": "x".repeat(MAX_HANDOFF_ARGS_BYTES) }), ttl, now).err().as_deref(), Some("invalid"));
+        assert_eq!(link.queue_command("get_ai_handoff", json!({ "text": "x".repeat(MAX_COMMAND_ARGS_BYTES) }), ttl, now).err().as_deref(), Some("invalid"));
+        link.abandon_command(&handoff);
         for _ in 1..MAX_WAITING_COMMANDS {
             link.queue_command("list_browser_windows", json!({}), ttl, now).unwrap();
         }

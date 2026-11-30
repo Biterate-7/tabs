@@ -20,7 +20,7 @@ const EMPTY: ProjectContents = new Map()
  * source finished reading, a conversation was saved again, a note was
  * added or removed), so what is loaded never lags what the cards claim.
  */
-export function useProjectContents(workspaces: readonly Pick<Workspace, "id" | "tabs" | "notes">[]): ProjectContents {
+export function useProjectContents(workspaces: readonly Pick<Workspace, "id" | "tabs" | "notes" | "aiExtensions">[]): ProjectContents {
   // What each project's tabs claim about their content: a change here is the only reason to read again.
   const key = useMemo(
     () =>
@@ -30,7 +30,9 @@ export function useProjectContents(workspaces: readonly Pick<Workspace, "id" | "
             .filter((tab) => tab.resource?.content)
             .map((tab) => `${tab.id}@${tab.resource!.content!.extractedAt}`)
           const notes = (workspace.notes ?? []).map((note) => `${note.id}@${note.contentHash}`)
-          return `${workspace.id}:${[...sources, ...notes].join(",")}`
+          // An AI Extension's text is written when it starts and again when its reply is in.
+          const extensions = (workspace.aiExtensions ?? []).map((extension) => `${extension.id}@${extension.responseHash ?? extension.promptHash}`)
+          return `${workspace.id}:${[...sources, ...notes, ...extensions].join(",")}`
         })
         .sort()
         .join("|"),

@@ -89,6 +89,13 @@ export type ConversationRecord = {
   text?: string;
   /** The store cut it to its bound. */
   truncated?: boolean;
+  /**
+   * An AI Extension (lib/ai-extensions): what another AI app answered when
+   * this record's parent was carried to it by Use in AI. Its messages are the
+   * ask and the reply only — the context it carried is the parent's, and is
+   * never analysed twice. Never listed as a conversation of its own.
+   */
+  extension?: { id: string; parentId: string; parentIdentity: string };
 };
 
 export type Intent =
@@ -313,6 +320,8 @@ export type Relation = {
   reasons: string[];
   /** Same conversation saved into two projects — not a relationship, an identity. */
   sameConversation?: boolean;
+  /** One is an AI Extension of the other (lib/ai-extensions): a parent and its continuation in another app. */
+  extension?: boolean;
 };
 
 /** Two conversations with some evidence of a link that fell short of one. */

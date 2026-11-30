@@ -227,6 +227,28 @@ export function buildCorpus({ records, extractions, settings, failed, semantic, 
       relations.push({ a: sorted[0]!.id, b: copy.id, score: 1, level: "same-problem", lexical: 1, sharedTerms: [], sharedEntities: [], sharedProjects: [], sameConversation: true, reasons: ["The same conversation, saved in two projects."] });
   }
   const recordById = new Map(records.map((record) => [record.id, record]));
+  // An AI Extension is its parent's continuation in another app: the same problem by construction, whatever words
+  // each uses — so it joins its parent's thread, memory and answers (lib/ai-extensions/records).
+  const extensionLinks = new Set<string>();
+  for (const record of analyzed) {
+    const parent = record.extension ? primaryOf.get(record.extension.parentId) : undefined;
+    const child = primaryOf.get(record.id);
+    if (!parent || !child || parent === child) continue;
+    extensionLinks.add(pairKey(parent, child));
+    relations.push({
+      a: parent,
+      b: child,
+      score: 1,
+      level: "same-problem",
+      lexical: 1,
+      sharedTerms: [],
+      sharedEntities: [],
+      sharedProjects: [],
+      sameWorkspace: true,
+      extension: true,
+      reasons: [`An AI Extension of this conversation, made with ${aiProviderName(record.provider)}.`],
+    });
+  }
   const ext = (record: ConversationRecord) => extractions.get(record.id)!;
   const workspaceSets = new Map<string, Set<string>>();
   const workspacesOfPrimary = (recordId: string) => {
@@ -375,7 +397,7 @@ export function buildCorpus({ records, extractions, settings, failed, semantic, 
   const scored: Relation[] = [];
   const nearMisses: NearMiss[] = [];
   for (const key of candidates) {
-    if (unrelated.has(key)) continue;
+    if (unrelated.has(key) || extensionLinks.has(key)) continue;
     const [a, b] = key.split("|") as [string, string];
     const va = vectors.get(a)!;
     const vb = vectors.get(b)!;
@@ -985,11 +1007,14 @@ function buildInsights(input: {
 
   for (const thread of threads) {
     if (thread.providers.length < 2 && thread.workspaceIds.length < 2) continue;
+    // A conversation and its own AI Extensions are one conversation extended, not related work found by Hubble.
+    const conversations = thread.recordIds.filter((id) => !recordById.get(id)?.extension).length;
+    if (conversations < 2) continue;
     const across = thread.providers.length >= 2 ? `across ${names(thread.recordIds)}` : `in ${thread.workspaceIds.length} projects`;
     out.push({
       id: idOf("related-work", thread.id, thread.recordIds),
       kind: "related-work",
-      title: `${thread.recordIds.length} conversations about ${thread.label}`,
+      title: `${conversations} conversations about ${thread.label}`,
       why: `Hubble found them to be about the same problem ${across}${thread.terms.length > 0 ? ` (shared: ${thread.terms.slice(0, 4).join(", ")})` : ""}.`,
       recordIds: thread.recordIds,
       evidence: [],

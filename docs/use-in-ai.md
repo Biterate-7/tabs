@@ -105,10 +105,12 @@ because every app tried requires a sign-in to upload.
   hello): *Copy & open <app>* — the all-text message on the clipboard, the app
   in a new tab, and buttons to save uploaded files' originals to attach by
   hand.
-- **Hubble Desktop**: the same copy-and-open, in the default browser. The
-  desktop's loopback bridge only takes things in (an earlier decision: any
-  local program can forge the extension's origin), so Desktop cannot hand a
-  transfer to the extension; the dialog says so.
+- **Hubble Desktop, from a project's items**: the same copy-and-open, in the
+  default browser.
+- **Hubble Desktop, from a saved conversation**: an AI Extension (below) —
+  Hubble for Chrome opens the app, sends, waits for the reply and brings it
+  back, over the paired link's commands (which did not exist when the
+  copy-and-open was decided).
 
 ## Testing
 
@@ -121,3 +123,96 @@ The adapters are tested against mocked pages shaped like each app's composer.
 Apps change their markup without notice: after a layout change, run a prepare
 and a send against each app by hand (signed in where you can), and update
 `liveCheck` with what you saw.
+
+## AI Extensions: Use in AI from a saved conversation, with the reply brought back
+
+On a saved conversation's page (Conversations → a conversation) **Use in AI**
+— on the whole conversation, or from the ••• menu of one decision, task,
+finding or open question — carries it into ChatGPT, Claude, Gemini or
+Perplexity and keeps what the app answers as an **AI Extension**: a child of
+that conversation, never a conversation of its own.
+
+```
+Hubble Desktop (webview)                    Rust link            Hubble for Chrome                         AI app tab
+────────────────────────                    ─────────            ─────────────────                         ──────────
+ExtendInAiDialog
+  buildExtensionPrompt (package → bundle)
+runner.create  (orchestrator.ts)
+  record (stage preparing) + text on disk
+  start_ai_handoff {id, provider, text} ──► queued, collected ──► ai-handoff.js  start (answers at once)
+                                                                   transfers.run  mode "send", opId = id ─► probe → insert → submit
+  get_ai_handoff {id}  (every 1.5 s) ─────► …               ──► status      ◄── watch: readConversationFromPage + "signals"
+  ◄── stage, chat address, progress, reply once done                          (Stop button, error/limit/stop banners)
+  re-read, bound, write reply, read it back
+  stage completed
+conversationRecordsOf → child record → extraction, corpus (same-problem link to the parent), threads, memory, Ask
+```
+
+| Piece | Where |
+|---|---|
+| Record, re-read on load, store operations, content entry | `src/lib/ai-extensions/types.ts`, `store.ts` (`Workspace.aiExtensions`; text in the content store under the extension's id) |
+| Prompt (the parent packaged by Use in AI, closed by the focus and the instruction) | `src/lib/ai-extensions/prompt.ts` |
+| Wire to Chrome, re-reading every answer, stage and error mapping | `src/lib/ai-extensions/handoff.ts` |
+| The lifecycle, retries, resuming after a restart | `src/lib/ai-extensions/orchestrator.ts`, `src/hooks/use-ai-extensions.tsx` (one runner, in AppShell) |
+| Child records for analysis | `src/lib/ai-extensions/records.ts` (called from `conversationRecordsOf`); the parent link in `corpus.ts` (`Relation.extension`) |
+| Words | `src/lib/ai-extensions/words.ts` |
+| UI | `src/components/conversations/extend-in-ai-dialog.tsx`, `ai-extensions.tsx`, `conversation-detail.tsx` |
+| Chrome's half: send, watch the reply, records | `extension/src/ai-handoff.js`; the page's `signals` step in `ai-transfer-page.js`; validators in `browser-commands.js` |
+| The link | `LINK_COMMAND_ACTIONS` in `src-tauri/src/extension_link.rs` (a handoff's prompt may be up to 1 MB of arguments; other commands 64 KB) |
+
+### The lifecycle
+
+Preparing context → Connecting to <app> → Transferring prompt → <app> is
+working on it → Retrieving response → Processing knowledge → Saving
+extension → Completed, or Failed / Interrupted with the reason in words.
+
+- **Completed only when it is true**: the reply was read whole (no Stop
+  button, the same text on two reads in a row, after Hubble's own prompt, no
+  error banner), handed over, written to this device, and read back.
+- **Never sent twice.** The extension's id is the transfer's `opId`. Once
+  Chrome says the prompt was sent, the record keeps `submitted` and the
+  chat's address, and **Try again** only reads the reply — in its tab, or in
+  that chat opened again. A prompt typed whose send didn't take is sent on
+  retry, never typed again.
+- **Restarts.** Hubble picks up unfinished runs when it starts (asking Chrome
+  without waking it). One that was sent is read again; one that may have
+  been mid-send is marked Interrupted for the person to retry.
+- **Failures said as they are:** Hubble for Chrome not connected or too old,
+  Chrome's permission refused, sign-in or a human check, the person's own
+  draft in the box, the app's error or usage-limit banner, a reply stopped
+  before the end, no reply, a reply still unfinished after 20 minutes, the
+  tab closed or moved to another chat, the reply unreadable, the device
+  refusing to save it.
+
+### Knowledge
+
+A completed extension becomes a child record of Hubble's conversation
+intelligence: its messages are the person's ask and the reply — never the
+context it carried, which is the parent's and already analysed. Its facts,
+names and topics are extracted like any conversation's; the corpus links it
+to its parent as the same problem, so it joins the parent's thread, memory,
+"Where you left off" and Ask's answers. It is not listed among conversations,
+and in the graph and Related lists it appears through its parent. Removing a
+conversation removes its extensions and their text.
+
+### Tested
+
+- Unit: `src/lib/ai-extensions/*.test.ts`, `extension/src/ai-handoff.test.js`,
+  the `signals` step in `ai-transfer-page.test.js`, validators, the Rust
+  link (`cargo test --lib extension_link`), and the conversation page
+  (`src/components/conversations/ai-extensions-view.test.tsx`).
+- End to end with real Chrome and the real extension against Hubble on the
+  dev server: every app simulated at its real host name (streaming, Stop
+  button, error and stop banners, a reopened chat that keeps writing), and the
+  live sites signed out.
+
+| 2026-11-30 | ChatGPT | Claude | Gemini | Perplexity |
+|---|---|---|---|---|
+| Simulated at the real host (send, stream, read, save, child, analysis, restart) | completed | completed | completed | completed |
+| Live, signed out, headless Chrome | human check shown → reported, not touched | human check shown → reported, not touched | **completed** (a real reply about the carried conversation); once Gemini answered with only its own error line, which was then kept as a reply — now refused as the app's error (unit-tested, not re-seen live) | prompt sent and read; the anonymous quota answered "Sign up and repeat your request" → reported as sign-in required |
+
+Failure paths checked end to end (simulated): the app's error banner, the
+person pressing Stop (most apps leave no mark: the press itself is noticed),
+the tab closed mid-reply then Try again (read again, not sent again, whole
+reply kept), and Hubble closed mid-reply then reopened (picked up, completed,
+sent once). Nothing was tried in a signed-in account.

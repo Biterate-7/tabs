@@ -1,4 +1,5 @@
 import { contentHash } from "@/lib/conversations/hash";
+import { extensionRecordsOf } from "@/lib/ai-extensions/records";
 import { knowledgeItemsOf, refKey } from "@/lib/memory/items";
 import { conversationRefOf } from "@/lib/providers/registry";
 import { sourceKey } from "@/lib/resources/url";
@@ -110,7 +111,7 @@ function recordOf(workspace: Pick<Workspace, "id" | "tabs" | "notes">, item: Kno
  * loaded yet still lists its conversations — with no messages — so a count
  * never jumps, and `ingestion` says whether text is expected.
  */
-export function conversationRecordsOf(workspaces: readonly Pick<Workspace, "id" | "tabs" | "notes">[], contents: ProjectContentMap): ConversationRecord[] {
+export function conversationRecordsOf(workspaces: readonly Pick<Workspace, "id" | "tabs" | "notes" | "aiExtensions">[], contents: ProjectContentMap): ConversationRecord[] {
   const records: ConversationRecord[] = [];
   for (const workspace of workspaces) {
     const projectContents = contents.get(workspace.id);
@@ -118,6 +119,8 @@ export function conversationRecordsOf(workspaces: readonly Pick<Workspace, "id" 
       if (item.type !== "conversation") continue;
       records.push(recordOf(workspace, item, projectContents?.get(item.id)));
     }
+    // Completed AI Extensions: children of a conversation above, analysed on their own words (lib/ai-extensions/records).
+    records.push(...extensionRecordsOf(workspace, projectContents, messagesOf));
   }
   return records.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1));
 }

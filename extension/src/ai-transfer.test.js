@@ -103,7 +103,7 @@ describe("choosing the tab", () => {
     const result = await run();
     expect(state.created).toEqual([{ url: "https://chatgpt.com/", active: true, windowId: 10, index: 1 }]);
     expect(steps()).toEqual(["probe", "insert"]);
-    expect(result).toEqual({ opId: "op_0123456789abcdef", ok: true, state: "ready-for-review", attached: [], notAttached: [], usedFallback: false, reusedTab: false });
+    expect(result).toEqual({ opId: "op_0123456789abcdef", ok: true, state: "ready-for-review", attached: [], notAttached: [], usedFallback: false, reusedTab: false, tabId: 100 });
     expect(state.reports).toEqual(["opening-provider", "waiting-for-provider", "inserting"]);
   });
 

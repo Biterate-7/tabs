@@ -33,6 +33,14 @@
         "3291"
       ],
       "port": 3291
+    },
+    {
+      "name": "hubble-app-dev",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "scripts/desktop-dev.mjs"
+      ],
+      "port": 3000
     }
   ]
 }

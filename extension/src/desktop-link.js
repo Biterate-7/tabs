@@ -63,6 +63,8 @@ export const DESKTOP_COMMAND_ACTIONS = Object.freeze([
   "capture_context_conversation",
   "read_youtube_transcript",
   "request_youtube_access",
+  "start_ai_handoff",
+  "get_ai_handoff",
 ]);
 
 /** History and tab lists can be large; Hubble takes up to 8 MB per answer. */

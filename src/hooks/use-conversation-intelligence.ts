@@ -134,7 +134,8 @@ export function useConversationIntelligence(workspaces: readonly Workspace[], no
     let failures = 0
     for (const record of records) {
       const state = index.processing.get(record.id)
-      if (state === "excluded" || record.ingestion !== "ready") continue
+      // AI Extensions are analysed with their conversation, not counted as conversations of their own.
+      if (state === "excluded" || record.ingestion !== "ready" || record.extension) continue
       total += 1
       if (state === "analyzed") analyzed += 1
       if (state === "failed") failures += 1
