@@ -19,6 +19,15 @@ const openExternal = vi.fn(async (url: string) => void url)
 const saveFile = vi.fn(async () => true)
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<typeof import("@/lib/platform")>()), openExternal: (url: string) => openExternal(url), saveFile: () => saveFile() }))
 
+// Hubble Desktop's half: whether a Hubble for Chrome is paired, and the AI Extensions runner (null outside AppShell).
+let desktopPaired = false
+let fakeRunner: { create: ReturnType<typeof vi.fn>; retry: ReturnType<typeof vi.fn>; isRunning: () => boolean; subscribe: () => () => void; live: () => undefined } | null = null
+vi.mock("@/lib/platform/desktop", async (original) => {
+  const actual = await original<typeof import("@/lib/platform/desktop")>()
+  return { ...actual, desktopExtensionLink: { ...actual.desktopExtensionLink, paired: async () => desktopPaired } }
+})
+vi.mock("@/hooks/use-ai-extensions", () => ({ useAiExtensionRunner: () => fakeRunner, useLiveRun: () => undefined }))
+
 const SOURCE = "tabdump-extension"
 const NOW = Date.UTC(2026, 9, 19, 9)
 const PDF_BYTES = new TextEncoder().encode("%PDF-1.4 lecture")
@@ -254,5 +263,79 @@ describe("Use in AI in Hubble Desktop", () => {
     expect(writeText).toHaveBeenCalledTimes(1)
     expect(openExternal).toHaveBeenCalledWith("https://www.perplexity.ai/")
     expect(await dialog.findByText(/Copied, and Perplexity opened in your browser/)).toBeTruthy()
+  })
+})
+
+describe("Use in AI in Hubble Desktop, with Hubble for Chrome paired", () => {
+  const chat = {
+    id: "t-chat",
+    url: "https://chatgpt.com/c/aaaaaaaa-1111-2222-3333-444444444444",
+    normalizedUrl: "https://chatgpt.com/c/aaaaaaaa-1111-2222-3333-444444444444",
+    domain: "chatgpt.com",
+    title: "Building a SaaS product",
+    createdAt: 1,
+    updatedAt: 1,
+    resource: { kind: "conversation", origin: "extension", status: "ready", addedAt: 1, updatedAt: 1, meta: { provider: "chatgpt", conversationId: "aaaaaaaa-1111-2222-3333-444444444444", capture: "page", contentHash: "0123456789abcdef", turnCount: 2 }, content: { chars: 120, turns: 2, extractedAt: 1 } },
+  }
+  const withChat = { ...workspace, tabs: [chat] } as unknown as Workspace
+
+  beforeEach(async () => {
+    ;(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    desktopPaired = true
+    fakeRunner = { create: vi.fn(async () => ({ ok: true, id: "aix_0123456789abcdef01234567" })), retry: vi.fn(() => true), isRunning: () => false, subscribe: () => () => {}, live: () => undefined }
+    await putContent("w", "t-chat", { kind: "conversation", extractedAt: NOW, turns: [{ role: "user", text: "How should we handle multi-tenant data?" }, { role: "assistant", text: "Use a tenant_id column with row-level security." }] })
+  })
+  afterEach(() => {
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    desktopPaired = false
+    fakeRunner = null
+  })
+
+  it("sends through Hubble for Chrome on the person's press, and keeps the reply under the chosen conversation", async () => {
+    const user = userEvent.setup()
+    const { dialog, onTransferred } = renderDialog({ workspace: withChat, initialRefs: [{ kind: "source", tabId: "t-chat" }], initialProvider: "claude" })
+    expect(await dialog.findByText(/Claude's reply will be kept under “Building a SaaS product”/)).toBeTruthy()
+    expect(fakeRunner!.create).not.toHaveBeenCalled()
+    await user.type(dialog.getByLabelText("Instructions"), "Go deeper on tenancy")
+    await user.click(dialog.getByRole("button", { name: "Send to Claude" }))
+    await waitFor(() => expect(fakeRunner!.create).toHaveBeenCalledTimes(1))
+    const input = fakeRunner!.create.mock.calls[0]![0]
+    expect(input).toMatchObject({ workspaceId: "w", provider: "claude", instruction: "Go deeper on tenancy", parent: { ref: { kind: "source", tabId: "t-chat" }, title: "Building a SaaS product" } })
+    expect(input.parent.identity).toMatch(/chatgpt/)
+    expect(input.prompt.prompt).toContain("tenant_id column")
+    expect(input.prompt.prompt).toContain("Go deeper on tenancy")
+    expect(onTransferred).toHaveBeenCalledWith({ items: 1, provider: "claude", sent: true })
+  })
+
+  it("says where it stopped when the run fails, with the handoff id and a retry", async () => {
+    const user = userEvent.setup()
+    const failed = { id: "aix_0123456789abcdef01234567", parent: { ref: { kind: "source", tabId: "t-chat" }, identity: "chatgpt:chat:x", title: "Building a SaaS product" }, provider: "claude", instruction: "", focus: { kind: "conversation" }, sources: [], stage: "failed", error: "permission-denied", failedAt: "chrome:waiting-for-permission", createdAt: 1, updatedAt: 1, attempts: 1, contextChars: 1, promptChars: 1, promptHash: "0123456789abcdef" }
+    const view = render(<ReuseDialog open onOpenChange={vi.fn()} workspace={withChat} initialRefs={[{ kind: "source", tabId: "t-chat" }]} initialProvider="claude" />)
+    const dialog = within(screen.getByRole("dialog", { name: "Use in AI" }))
+    await user.click(await dialog.findByRole("button", { name: "Send to Claude" }))
+    await waitFor(() => expect(fakeRunner!.create).toHaveBeenCalled())
+    view.rerender(<ReuseDialog open onOpenChange={vi.fn()} workspace={{ ...withChat, aiExtensions: [failed] } as unknown as Workspace} initialRefs={[{ kind: "source", tabId: "t-chat" }]} initialProvider="claude" />)
+    expect(await dialog.findByText(/Chrome didn't allow Hubble for Chrome to use Claude/)).toBeTruthy()
+    expect(dialog.getByText(/Stopped at: Hubble for Chrome, waiting for you to allow access · handoff aix_0123456789abcdef01234567/)).toBeTruthy()
+    await user.click(dialog.getByRole("button", { name: /Try again/ }))
+    expect(fakeRunner!.retry).toHaveBeenCalledWith("w", "aix_0123456789abcdef01234567")
+  })
+
+  it("without a saved conversation chosen, says why it copies instead — and never sends", async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+    const { dialog } = renderDialog({ workspace: withChat })
+    expect(await dialog.findByText(/include a saved conversation/)).toBeTruthy()
+    await user.click(dialog.getByRole("button", { name: /Copy & open/ }))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(fakeRunner!.create).not.toHaveBeenCalled()
+  })
+
+  it("not paired: says how to connect Hubble for Chrome, and copies", async () => {
+    desktopPaired = false
+    const { dialog } = renderDialog({ workspace: withChat, initialRefs: [{ kind: "source", tabId: "t-chat" }] })
+    expect(await dialog.findByText(/Connect Hubble for Chrome/)).toBeTruthy()
+    expect(dialog.getByRole("button", { name: /Copy & open/ })).toBeTruthy()
   })
 })

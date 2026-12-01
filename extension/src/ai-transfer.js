@@ -281,7 +281,7 @@ export function createTransferRunner(deps) {
       // The tab it ended in, for a caller that carries on there (Use in AI from Hubble Desktop reads the reply: ai-handoff.js).
       const answer = Number.isInteger(tabId) ? { ...result, tabId } : result;
       await writeOp(opId, { status: answer.ok ? "done" : "failed", provider, tabId, ...(answer.ok ? { result: answer } : {}) });
-      deps.log("ai-transfer-finished", { provider, ok: answer.ok, state: answer.ok ? answer.state : answer.error, files: request.files.length });
+      deps.log("ai-transfer-finished", { opId, provider, ok: answer.ok, state: answer.ok ? answer.state : answer.error, files: request.files.length });
       return answer;
     };
 
@@ -322,7 +322,7 @@ export function createTransferRunner(deps) {
           if (moved.error) return await finish(fail(moved.error));
           if (probe.reason === "page-error") probe = await step(tab.id, "probe", { probe: probeOf(request.text), waitMs: TRANSFER_TIMING.composerMs });
         }
-        if (!probe.ok) return await finish(fail(probe.reason === "unsupported" || probe.reason === "page-error" ? "no-composer" : probe.reason));
+        if (!probe.ok) return await finish(fail(probe.reason === "unsupported" || probe.reason === "page-error" ? "no-composer" : probe.reason, probe.detail ? { detail: `probe: ${String(probe.detail).slice(0, 180)}` } : {}));
         if (probe.empty || probe.ours) break;
         // Someone's draft. A tab Hubble only borrowed gives way to a new one; a new tab with a draft stops here.
         if (!reusedTab) return await finish(fail("composer-has-draft"));
@@ -377,7 +377,7 @@ export function createTransferRunner(deps) {
         const inserted = await step(tab.id, "insert", { text, probe: probeOf(text), waitMs: TRANSFER_TIMING.insertMs });
         if (!inserted.ok) {
           const reason = ["composer-has-draft", "no-composer", "tab-closed", "permission-denied"].includes(inserted.reason) ? inserted.reason : "not-inserted";
-          return await finish(fail(reason, notAttached.length > 0 ? { notAttached } : {}));
+          return await finish(fail(reason, { ...(notAttached.length > 0 ? { notAttached } : {}), ...(inserted.detail ? { detail: `insert: ${String(inserted.detail).slice(0, 180)}` } : {}) }));
         }
       }
 
@@ -397,8 +397,9 @@ export function createTransferRunner(deps) {
       }
       return await finish({ ...base, state: "ready-for-review" });
     } catch (err) {
-      deps.log("ai-transfer-error", { provider, detail: String((err && err.message) || err).slice(0, 200) });
-      return await finish(fail("failed"));
+      const detail = String((err && err.message) || err).slice(0, 200);
+      deps.log("ai-transfer-error", { opId, provider, detail });
+      return await finish(fail("failed", { detail }));
     } finally {
       running.delete(opId);
       stopKeepAlive();

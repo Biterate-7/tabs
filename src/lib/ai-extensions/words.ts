@@ -1,6 +1,7 @@
 import { aiProviderName } from "@/lib/providers/registry";
 import type { AiProviderId } from "@/lib/providers/registry";
 import type { AiExtension, AiExtensionError, AiExtensionFocusKind, AiExtensionStage } from "./types";
+import type { HandoffStage } from "./handoff";
 
 /** Each lifecycle stage in a few words, for the status line. */
 export function stageWords(stage: AiExtensionStage, provider: AiProviderId): string {
@@ -27,6 +28,62 @@ export function stageWords(stage: AiExtensionStage, provider: AiProviderId): str
     case "interrupted":
       return "Interrupted";
   }
+}
+
+/**
+ * Chrome's own step while a run is under way, for the status line — the one
+ * thing Hubble's stages can't say on their own: that Chrome is waiting for the
+ * person (its permission window), or which part of sending it is on.
+ */
+export function handoffStepWords(step: HandoffStage | undefined, provider: AiProviderId): string | undefined {
+  const app = aiProviderName(provider);
+  switch (step) {
+    case "waiting-for-permission":
+      return `Chrome is asking you to let Hubble for Chrome use ${app} — switch to Chrome and choose Allow`;
+    case "opening-provider":
+      return `Opening ${app} in Chrome`;
+    case "waiting-for-provider":
+      return `Waiting for ${app} to load`;
+    case "inserting":
+      return "Typing the prompt";
+    case "submitting":
+      return "Sending the prompt";
+    case "waiting-for-reply":
+      return `Sent — waiting for ${app} to answer`;
+    case "generating":
+      return `${app} is writing`;
+    case "reading":
+      return `Reading ${app}'s reply`;
+    default:
+      return undefined;
+  }
+}
+
+const STEP_NAMES: Record<string, string> = {
+  "hubble:preparing": "Hubble Desktop, preparing the prompt",
+  "hubble:connecting": "Hubble Desktop, handing the prompt to Hubble for Chrome",
+  "hubble:transferring": "Hubble Desktop, waiting for Chrome to send the prompt",
+  "hubble:executing": "Hubble Desktop, waiting for the reply",
+  "hubble:retrieving": "Hubble Desktop, taking the reply from Chrome",
+  "hubble:processing": "Hubble Desktop, reading the reply",
+  "hubble:saving": "Hubble Desktop, saving the reply on this device",
+  "chrome:starting": "Hubble for Chrome, starting",
+  "chrome:waiting-for-permission": "Hubble for Chrome, waiting for you to allow access",
+  "chrome:opening-provider": "Hubble for Chrome, opening the AI app",
+  "chrome:waiting-for-provider": "Hubble for Chrome, waiting for the AI app to load",
+  "chrome:attaching": "Hubble for Chrome, attaching files",
+  "chrome:inserting": "Hubble for Chrome, typing the prompt",
+  "chrome:submitting": "Hubble for Chrome, pressing send",
+  "chrome:waiting-for-reply": "Hubble for Chrome, waiting for the reply to start",
+  "chrome:generating": "Hubble for Chrome, watching the reply being written",
+  "chrome:reading": "Hubble for Chrome, reading the finished reply",
+  "chrome:unknown-handoff": "Hubble for Chrome, which had no record of this run",
+};
+
+/** Where a run failed (`AiExtension.failedAt`), in words: the side and the step. */
+export function failedAtWords(failedAt: string | undefined): string | undefined {
+  if (!failedAt) return undefined;
+  return STEP_NAMES[failedAt] ?? failedAt.replace(":", " · ");
 }
 
 /** The steps shown as a progress list, in order. */
@@ -74,7 +131,8 @@ export function errorWords(error: AiExtensionError | undefined, provider: AiProv
       return "Hubble or Chrome closed while this was running.";
     case "failed":
     case undefined:
-      return "Something went wrong.";
+      // Never on its own: the detail and the step it failed at (failedAtWords) are shown with it.
+      return "It stopped unexpectedly.";
   }
 }
 

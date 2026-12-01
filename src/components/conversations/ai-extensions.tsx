@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { ArrowLeft, ChevronRight, ExternalLink, Loader2, RotateCcw, Trash2 } from "lucide-react"
+import { ArrowLeft, Check, ChevronRight, ClipboardCopy, ExternalLink, Loader2, RotateCcw, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/rich-text/rich-text"
 import { ProviderMark } from "@/components/memory/provider-mark"
@@ -11,7 +11,7 @@ import { useProjectContents } from "@/hooks/use-project-contents"
 import { requestOf } from "@/lib/ai-extensions/prompt"
 import { extensionRecordId } from "@/lib/ai-extensions/records"
 import { extensionText } from "@/lib/ai-extensions/store"
-import { canRetry, errorWords, FOCUS_LABEL, LIFECYCLE, stageWords } from "@/lib/ai-extensions/words"
+import { canRetry, errorWords, failedAtWords, FOCUS_LABEL, handoffStepWords, LIFECYCLE, stageWords } from "@/lib/ai-extensions/words"
 import { aiProviderName } from "@/lib/providers/registry"
 import { formatRelativeTime } from "@/lib/time-format"
 import { cn } from "@/lib/utils"
@@ -29,7 +29,8 @@ function StatusLine({ extension, now }: { extension: AiExtension; now: number })
   const live = useLiveRun(extension.id)
   const stage = live?.stage ?? extension.stage
   const working = stage !== "completed" && stage !== "failed" && stage !== "interrupted"
-  const words = stageWords(stage, extension.provider)
+  // Chrome's own step says more than Hubble's stage while it runs (above all: that Chrome is waiting for the person).
+  const words = (working ? handoffStepWords(live?.handoff, extension.provider) : undefined) ?? stageWords(stage, extension.provider)
   return (
     <span className={cn("flex items-center gap-1.5 text-meta", stage === "failed" || stage === "interrupted" ? "text-warning" : "text-tertiary")} data-extension-stage={stage}>
       {working && <Loader2 aria-hidden className="size-3 animate-spin" />}
@@ -96,6 +97,79 @@ function Lifecycle({ extension }: { extension: AiExtension }) {
         )
       })}
     </ol>
+  )
+}
+
+/** "12:04:31.208": a trace entry's time, to the millisecond (the steps of one send are often under a second apart). */
+function clock(at: number): string {
+  const date = new Date(at)
+  const pad = (value: number, size = 2) => String(value).padStart(size, "0")
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.${pad(date.getMilliseconds(), 3)}`
+}
+
+/** The run's trace as plain text: what "Copy diagnostics" puts on the clipboard. Ids, stages and codes — never the prompt or reply. */
+export function diagnosticsText(extension: AiExtension): string {
+  return [
+    `Hubble AI Extension diagnostics`,
+    `handoff id: ${extension.id}`,
+    `app: ${extension.provider}`,
+    `stage: ${extension.stage}${extension.error ? ` (${extension.error})` : ""}`,
+    ...(extension.failedAt ? [`failed at: ${extension.failedAt}`] : []),
+    ...(extension.detail ? [`detail: ${extension.detail}`] : []),
+    `sent: ${extension.submitted ? "yes" : "no"} · tries: ${extension.attempts} · prompt: ${extension.promptChars} chars${extension.responseChars !== undefined ? ` · reply: ${extension.responseChars} chars` : ""}`,
+    `trace:`,
+    ...(extension.trace ?? []).map((entry) => `  ${new Date(entry.at).toISOString()} ${entry.side.padEnd(6)} ${entry.stage}${entry.error ? ` (${entry.error})` : ""}`),
+  ].join("\n")
+}
+
+/** Each step of the run on both sides, with the handoff id that both Hubble Desktop and Hubble for Chrome log it under. */
+function Diagnostics({ extension }: { extension: AiExtension }) {
+  const [open, setOpen] = useState(extension.stage === "failed" || extension.stage === "interrupted")
+  const [copied, setCopied] = useState(false)
+  const trace = extension.trace ?? []
+  return (
+    <section aria-label="Diagnostics" className="flex flex-col gap-1.5" data-extension-diagnostics>
+      <div className="flex items-center justify-between gap-2">
+        <Button type="button" size="xs" variant="ghost" className="w-fit text-tertiary" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {open ? "Hide diagnostics" : "Diagnostics"}
+        </Button>
+        {open && (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() =>
+              void navigator.clipboard
+                ?.writeText(diagnosticsText(extension))
+                .then(() => setCopied(true))
+                .catch(() => setCopied(false))
+            }
+          >
+            {copied ? <Check /> : <ClipboardCopy />} {copied ? "Copied" : "Copy diagnostics"}
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div className="rounded-md border border-subtle px-3 py-2 text-meta text-muted-foreground">
+          <p>
+            Handoff <span className="font-mono text-foreground" data-handoff-id>{extension.id}</span>
+            {extension.failedAt ? <> · stopped at <span className="text-foreground">{failedAtWords(extension.failedAt)}</span></> : null}
+          </p>
+          {trace.length === 0 ? (
+            <p className="mt-1">No steps recorded for this run.</p>
+          ) : (
+            <ol className="mt-1 flex flex-col gap-0.5 font-mono" aria-label="Steps">
+              {trace.map((entry, index) => (
+                <li key={`${entry.at}-${index}`} data-trace-side={entry.side}>
+                  {clock(entry.at)} · {entry.side === "hubble" ? "Hubble" : "Chrome"} · {entry.stage}
+                  {entry.error ? <span className="text-warning"> ({entry.error})</span> : null}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -171,6 +245,7 @@ export function AiExtensionDetail({
           <p className="text-body-sm text-warning" role="status" data-extension-error={extension.error}>
             {errorWords(extension.error, extension.provider)}
             {extension.detail ? ` (${extension.detail})` : ""}
+            {extension.failedAt ? <span className="block text-meta text-muted-foreground" data-extension-failed-at={extension.failedAt}>Stopped at: {failedAtWords(extension.failedAt)}</span> : null}
             {extension.submitted
               ? extension.error === "provider-error" || extension.error === "rate-limited" || extension.error === "stopped"
                 ? ` The prompt was sent. Regenerate the reply in ${app} (or wait for its limit to reset), then Try again — Hubble reads the reply without sending the prompt again.`
@@ -207,6 +282,8 @@ export function AiExtensionDetail({
             ))}
         </div>
       </div>
+
+      <Diagnostics extension={extension} />
 
       <section aria-label="Prompt executed" className="flex flex-col gap-2">
         <h4 className="border-b border-subtle pb-2 text-eyebrow text-tertiary">Prompt executed</h4>

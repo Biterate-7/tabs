@@ -203,3 +203,35 @@ describe("after Hubble restarts", () => {
     expect(w.calls.map((call) => call.action)).toEqual(["get_ai_handoff"]);
   });
 });
+
+describe("diagnostics: every failure says where", () => {
+  it("Chrome's failure keeps Chrome's step and trace beside Hubble's own", async () => {
+    const trace = [
+      { at: 1_000_100, stage: "starting" },
+      { at: 1_000_200, stage: "inserting" },
+      { at: 1_000_300, stage: "failed", error: "not-inserted" },
+    ];
+    const w = world({ start: [{ stage: "starting" }], status: [{ stage: "failed", error: "not-inserted", failedStage: "inserting", detail: "insert: editor refused", trace }] });
+    await w.create();
+    const extension = await w.settled();
+    expect(extension).toMatchObject({ stage: "failed", error: "not-submitted", failedAt: "chrome:inserting", detail: "insert: editor refused" });
+    const sides = extension.trace!.map((entry) => `${entry.side}:${entry.stage}`);
+    expect(sides).toEqual(expect.arrayContaining(["hubble:preparing", "hubble:connecting", "chrome:starting", "chrome:inserting", "chrome:failed", "hubble:failed"]));
+    expect(extension.trace!.map((entry) => entry.at)).toEqual([...extension.trace!.map((entry) => entry.at)].sort((a, b) => a - b));
+  });
+
+  it("a start Chrome never collected fails at Hubble's hand-over, with the link's own reason", async () => {
+    const w = world({ start: [{ error: "extension-unreachable" }] });
+    await w.create();
+    const extension = await w.settled();
+    expect(extension).toMatchObject({ stage: "failed", error: "extension-unavailable", failedAt: "hubble:connecting" });
+    expect(extension.detail).toMatch(/never collected/);
+  });
+
+  it("an unexpected error is never left as a bare 'failed': it carries Chrome's code and step", async () => {
+    const w = world({ start: [{ stage: "starting" }], status: [{ stage: "failed", error: "weird-thing", failedStage: "waiting-for-provider" }] });
+    await w.create();
+    const extension = await w.settled();
+    expect(extension).toMatchObject({ error: "failed", failedAt: "chrome:waiting-for-provider", detail: "Chrome said: weird-thing" });
+  });
+});

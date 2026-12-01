@@ -225,3 +225,43 @@ describe("found again later", () => {
     expect(index.insights.some((insight) => /2 conversations about/.test(insight.title))).toBe(false);
   });
 });
+
+describe("diagnostics on the record", () => {
+  it("keeps where a run failed and its trace across a reload, drops anything malformed, and forgets the failure point once it runs again", () => {
+    const raw = {
+      ...extension({ stage: "failed", error: "not-submitted" }),
+      failedAt: "chrome:inserting",
+      trace: [
+        { at: NOW + 2, side: "chrome", stage: "inserting" },
+        { at: NOW + 1, side: "hubble", stage: "connecting" },
+        { at: NOW + 3, side: "chrome", stage: "failed", error: "not-inserted" },
+        { at: NOW + 4, side: "server", stage: "connecting" },
+        { at: NOW + 5, side: "chrome", stage: "<script>" },
+        { side: "hubble", stage: "saving" },
+      ],
+    };
+    const read = readAiExtension(JSON.parse(JSON.stringify(raw)))!;
+    expect(read.failedAt).toBe("chrome:inserting");
+    expect(read.trace).toEqual([
+      { at: NOW + 1, side: "hubble", stage: "connecting" },
+      { at: NOW + 2, side: "chrome", stage: "inserting" },
+      { at: NOW + 3, side: "chrome", stage: "failed", error: "not-inserted" },
+    ]);
+    expect(readAiExtension({ ...raw, failedAt: "evil:<b>" })!.failedAt).toBeUndefined();
+    expect(readAiExtension({ ...raw, stage: "connecting", error: undefined })!.failedAt).toBeUndefined();
+    const retried = updateAiExtension(store([read]), "ws1", read.id, { stage: "connecting" }, NOW + 10);
+    expect(retried.workspaces[0]!.aiExtensions![0]!.failedAt).toBeUndefined();
+    expect(retried.workspaces[0]!.aiExtensions![0]!.trace).toHaveLength(3);
+  });
+
+  it("reads Chrome's failed step and trace from its answer, and nothing it shouldn't", () => {
+    const status = readHandoffStatus(
+      { handoffId: "aix_0123456789abcdef01234567", known: true, stage: "failed", error: "no-composer", failedStage: "waiting-for-provider", trace: [{ at: 5, stage: "starting" }, { at: 6, stage: "Bad Stage" }, "x"] },
+      "aix_0123456789abcdef01234567",
+      "claude"
+    )!;
+    expect(status.failedStage).toBe("waiting-for-provider");
+    expect(status.trace).toEqual([{ at: 5, stage: "starting" }]);
+    expect(readHandoffStatus({ handoffId: "aix_0123456789abcdef01234567", known: true, stage: "generating", failedStage: "inserting" }, "aix_0123456789abcdef01234567", "claude")!.failedStage).toBeUndefined();
+  });
+});

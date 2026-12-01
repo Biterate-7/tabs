@@ -235,6 +235,13 @@ export function AppShell() {
   const [settingsReturn, setSettingsReturn] = useState<Exclude<typeof view, "settings">>("home")
 
   /** "Use in AI chat": the context builder, open on one project with these items chosen. */
+  const [conversationsOpen, setConversationsOpen] = useState<{ recordId: string; extension?: string; nonce: number } | null>(null)
+  // Opening a conversation from Use in AI holds only until the person leaves Conversations (React's adjust-state-on-change pattern).
+  const [conversationsOpenView, setConversationsOpenView] = useState(view)
+  if (view !== conversationsOpenView) {
+    setConversationsOpenView(view)
+    if (view !== "conversations" && conversationsOpen) setConversationsOpen(null)
+  }
   const [reuse, setReuse] = useState<{ workspaceId: string; refs: KnowledgeItemRef[]; provider?: AiProviderId; nonce: number } | null>(null)
   /** The capture dialog: write a note, import a file — into one project. */
   const [capture, setCapture] = useState<{ workspaceId: string; mode: CaptureMode; nonce: number } | null>(null)
@@ -2030,6 +2037,8 @@ export function AppShell() {
   if (view === "conversations") {
     return (
       <ConversationsView
+        key={conversationsOpen?.nonce ?? "conversations"}
+        {...(conversationsOpen ? { initialOpen: { recordId: conversationsOpen.recordId, ...(conversationsOpen.extension ? { extension: conversationsOpen.extension } : {}) } } : {})}
         workspaces={subjects}
         now={now}
         onOpenItem={(workspaceId, ref, turn) => openItem(workspaceId, ref, turn)}
@@ -2258,6 +2267,11 @@ export function AppShell() {
           onTransferred={({ items, provider }) => {
             recordLoopMilestone("memory_inserted", { provider })
             recordProjectEvent({ workspaceId: reuseWorkspace.id, kind: "memory_reused", count: items })
+          }}
+          onOpenExtension={({ recordId, extensionId }) => {
+            setReuse(null)
+            setConversationsOpen({ recordId, extension: extensionId, nonce: Date.now() })
+            setView("conversations")
           }}
         />
       )}
