@@ -88,7 +88,7 @@ export function waitsForChrome(resource: TabResource | undefined): boolean {
 
 /** Every project's item ids — its tabs and its notes — what content may be kept for. */
 function presentTabs(store: WorkspaceStore): Map<string, Set<string>> {
-  return new Map(store.workspaces.map((workspace) => [workspace.id, new Set([...workspace.tabs.map((tab) => tab.id), ...(workspace.notes ?? []).map((note) => note.id)])]))
+  return new Map(store.workspaces.map((workspace) => [workspace.id, new Set([...workspace.tabs.map((tab) => tab.id), ...(workspace.notes ?? []).map((note) => note.id), ...(workspace.aiExtensions ?? []).map((extension) => extension.id)])]))
 }
 
 export type ResourceActions = {

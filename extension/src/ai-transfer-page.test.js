@@ -371,3 +371,43 @@ describe("submit", () => {
     expect(await hubbleTransferStep("submit", { probe: "## Context from my Hubble project", waitMs: 200, confirmMs: 300 }, document, "https://claude.ai/new")).toEqual({ ok: false, reason: "not-submitted" });
   });
 });
+
+describe("signals: while Hubble waits for a reply", () => {
+  const PROMPT_TEXT = "Our team discussed: You've reached your usage limit before. Something went wrong with billing.";
+  function page(html) {
+    document.body.innerHTML = html;
+    return (url = "https://claude.ai/chat/0123abcd-4567-89ab") => hubbleTransferStep("signals", { prompt: PROMPT_TEXT }, document, url);
+  }
+
+  it("sees the app writing by its Stop button, and nothing wrong", async () => {
+    const signals = page(`<main><div data-is-streaming="true">Partial</div></main><button aria-label="Stop response"></button>`);
+    expect(await signals()).toEqual({ ok: true, responding: true });
+    const quiet = page(`<main><p>Done.</p></main><button aria-label="Send message"></button>`);
+    expect(await quiet()).toEqual({ ok: true, responding: false });
+  });
+
+  it("reads the app's own error and limit banners", async () => {
+    expect(await page(`<main><p>Answer</p></main><div role="alert">Something went wrong. Please try again.</div>`)()).toMatchObject({ notice: "provider-error" });
+    expect(await page(`<main></main><div role="alert">You've reached your usage limit. Your limit resets at 5pm.</div>`)()).toMatchObject({ notice: "rate-limited" });
+    expect(await page(`<main><p>Sign up and repeat your request</p></main>`)("https://www.perplexity.ai/search/abc123")).toMatchObject({ notice: "sign-in-required" });
+  });
+
+  it("sees a reply stopped before the end", async () => {
+    expect(await page(`<main><model-response><p>Half an answer</p><span>You stopped this response</span></model-response></main>`)("https://gemini.google.com/app/abc123")).toMatchObject({ stopped: true });
+  });
+
+  it("notices the person pressing the app's Stop button (most apps leave no mark), and forgets it for a fresh watch", async () => {
+    document.body.innerHTML = '<main><div data-is-streaming="true">Part</div></main><button aria-label="Stop response"></button>';
+    const url = "https://claude.ai/chat/0123abcd-4567-89ab";
+    expect(await hubbleTransferStep("signals", { prompt: PROMPT_TEXT, fresh: true }, document, url)).toEqual({ ok: true, responding: true });
+    document.querySelector("button").click();
+    document.body.innerHTML = '<main><div data-is-streaming="false">Part</div></main><button aria-label="Send message"></button>';
+    expect(await hubbleTransferStep("signals", { prompt: PROMPT_TEXT }, document, url)).toMatchObject({ stopped: true });
+    expect(await hubbleTransferStep("signals", { prompt: PROMPT_TEXT, fresh: true }, document, url)).toEqual({ ok: true, responding: false });
+  });
+
+  it("never takes Hubble's own prompt, or the message box, for the app's notice", async () => {
+    const signals = page(`<main><div data-testid="user-message"><p>${PROMPT_TEXT}</p><p>You've reached your usage limit</p></div><div role="alert">Something went wrong with billing.</div></main><div contenteditable="true">You stopped this response</div>`);
+    expect(await signals()).toEqual({ ok: true, responding: false });
+  });
+});

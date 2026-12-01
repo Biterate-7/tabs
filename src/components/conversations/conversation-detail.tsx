@@ -1,12 +1,16 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { ArrowLeft, ExternalLink, FolderOpen, RotateCcw, Trash2 } from "lucide-react"
+import { ArrowLeft, ExternalLink, FolderOpen, MessageSquareShare, RotateCcw, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SegmentedControl } from "@/components/ui/segmented-control"
 import { ConversationView, captureLine } from "@/components/memory/conversation-view"
 import { ProviderMark } from "@/components/memory/provider-mark"
 import { FactRow, RelationRow, confidenceWords } from "./parts"
+import { AiExtensionDetail, AiExtensionsSection, threadSize } from "./ai-extensions"
+import { ExtendInAiDialog } from "./extend-in-ai-dialog"
+import { extensionsOfParent } from "@/lib/ai-extensions/store"
+import type { AiExtensionFocus } from "@/lib/ai-extensions/types"
 import type { MeaningMatch } from "./parts"
 import { relevantConversations } from "@/lib/conversations/intelligence/retrieve"
 import { pairKey } from "@/lib/conversations/intelligence/settings"
@@ -50,6 +54,7 @@ export function ConversationDetail({
   explainMeaning,
   onReanalyze,
   onDelete,
+  openExtension,
 }: {
   record: ConversationRecord
   index: ConversationIndex
@@ -68,14 +73,20 @@ export function ConversationDetail({
   explainMeaning?: (otherId: string) => Promise<MeaningMatch | undefined>
   onReanalyze: () => void
   onDelete: () => void
+  /** Open on this AI Extension of the conversation (from a search result or an answer that came from it). */
+  openExtension?: string
 }) {
   const [tab, setTab] = useState<Tab>("insights")
   const [focusTurn, setFocusTurn] = useState<number | undefined>()
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [extensionId, setExtensionId] = useState<string | undefined>(openExtension)
+  const [extendFocus, setExtendFocus] = useState<AiExtensionFocus | null>(null)
   const ai = aiProviderName(record.provider)
   const extraction = index.extractions.get(record.id)
   const state = index.processing.get(record.id) ?? "pending"
   const workspace = workspaces.find((entry) => entry.id === record.workspaceId)
+  const extensions = useMemo(() => (workspace ? extensionsOfParent(workspace, record.ref) : []), [workspace, record.ref])
+  const openedExtension = extensionId ? extensions.find((entry) => entry.id === extensionId) : undefined
   const copies = index.records.filter((other) => other.identity === record.identity && other.id !== record.id)
   const recordById = useMemo(() => new Map(index.records.map((entry) => [entry.id, entry])), [index.records])
 
@@ -99,7 +110,8 @@ export function ConversationDetail({
   const related = useMemo(() => {
     const ids = new Set([record.id, ...copies.map((copy) => copy.id)])
     const out = index.relations
-      .filter((relation) => !relation.sameConversation && (ids.has(relation.a) || ids.has(relation.b)))
+      // Its own AI Extensions are shown as such, above — not as related conversations.
+      .filter((relation) => !relation.sameConversation && !relation.extension && (ids.has(relation.a) || ids.has(relation.b)))
       .map((relation) => ({ relation, other: recordById.get(ids.has(relation.a) ? relation.b : relation.a) }))
       .filter((entry): entry is { relation: typeof entry.relation; other: ConversationRecord } => !!entry.other)
       .sort((a, b) => b.relation.score - a.relation.score)
@@ -155,6 +167,11 @@ export function ConversationDetail({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {record.ingestion === "ready" && workspace && (
+            <Button type="button" variant="secondary" size="lg" onClick={() => setExtendFocus({ kind: "conversation" })} data-use-in-ai>
+              <MessageSquareShare /> Use in AI
+            </Button>
+          )}
           {record.url && (
             <Button type="button" variant="secondary" size="lg" onClick={() => onOpenUrl(record.url!)}>
               <ExternalLink /> Continue in {ai}
@@ -190,6 +207,36 @@ export function ConversationDetail({
           )}
         </div>
       </div>
+
+      {workspace && extendFocus && (
+        <ExtendInAiDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setExtendFocus(null)
+          }}
+          record={record}
+          workspace={workspace}
+          focus={extendFocus}
+          onStarted={(id) => setExtensionId(id)}
+        />
+      )}
+
+      {openedExtension && workspace ? (
+        <AiExtensionDetail
+          extension={openedExtension}
+          number={extensions.indexOf(openedExtension) + 1}
+          parent={record}
+          workspace={workspace}
+          index={index}
+          settings={settings}
+          now={now}
+          onBack={() => setExtensionId(undefined)}
+          onOpenUrl={onOpenUrl}
+          onCorrect={onCorrect}
+        />
+      ) : (
+      <>
+      <AiExtensionsSection extensions={extensions} now={now} onOpen={setExtensionId} />
 
       <SegmentedControl
         label="Show"
@@ -247,7 +294,15 @@ export function ConversationDetail({
                 ) : (
                   <ul className="mt-1 flex flex-col">
                     {group.facts.map((fact) => (
-                      <FactRow key={fact.id} fact={fact} record={recordById.get(fact.recordId) ?? record} {...(settings.facts[fact.id] ? { correction: settings.facts[fact.id] } : {})} onCorrect={(correction) => onCorrect(fact.id, correction)} onShowMessage={showMessage} />
+                      <FactRow
+                        key={fact.id}
+                        fact={fact}
+                        record={recordById.get(fact.recordId) ?? record}
+                        {...(settings.facts[fact.id] ? { correction: settings.facts[fact.id] } : {})}
+                        onCorrect={(correction) => onCorrect(fact.id, correction)}
+                        onShowMessage={showMessage}
+                        {...(workspace && record.ingestion === "ready" ? { onUseInAi: () => setExtendFocus({ kind: fact.kind, text: fact.text, factId: fact.id, ...(fact.evidence[0] ? { messageIndex: fact.evidence[0].messageIndex } : {}) }) } : {})}
+                      />
                     ))}
                   </ul>
                 )}
@@ -286,7 +341,7 @@ export function ConversationDetail({
         <div className="flex flex-col gap-4">
           {thread && (
             <p className="text-body-sm text-muted-foreground">
-              Part of <span className="text-foreground">{thread.label}</span> — {thread.recordIds.length} conversations across {thread.providers.map(aiProviderName).join(", ")}.
+              Part of <span className="text-foreground">{thread.label}</span> — {threadSize(thread.recordIds, recordById)} across {thread.providers.map(aiProviderName).join(", ")}.
             </p>
           )}
           {related.length === 0 && suggested.length === 0 && <p className="text-body-sm text-tertiary">No other saved conversation is about the same work.</p>}
@@ -324,6 +379,8 @@ export function ConversationDetail({
             </div>
           )}
         </div>
+      )}
+      </>
       )}
     </div>
   )

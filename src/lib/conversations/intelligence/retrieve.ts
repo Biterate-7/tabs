@@ -395,7 +395,8 @@ function summarize(query: ParsedQuery, conversations: readonly RankedConversatio
   const when = query.timeLabel ? ` ${query.timeLabel}` : "";
   const apps = query.providers.length > 0 ? ` in ${query.providers.map(aiProviderName).join(" or ")}` : "";
   if (!enough) {
-    const analyzed = [...index.processing.values()].filter((state) => state === "analyzed").length;
+    // Conversations, not their AI Extensions (analysed too, but children of a conversation).
+    const analyzed = index.records.filter((record) => !record.extension && index.processing.get(record.id) === "analyzed").length;
     return analyzed === 0
       ? "No saved conversations have been analysed yet, so there is nothing to answer from."
       : `Nothing in your ${analyzed} analysed conversation${analyzed === 1 ? "" : "s"}${apps}${when} answers this. Hubble only knows conversations you saved.`;

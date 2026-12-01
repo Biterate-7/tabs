@@ -16,6 +16,8 @@ import { AiView } from "@/components/ai/ai-view"
 import { ConversationsView } from "@/components/conversations/conversations-view"
 import { ConversationAwareGraph } from "@/components/conversations/conversation-aware-graph"
 import { IntelligenceProvider } from "@/components/conversations/intelligence-provider"
+import { AiExtensionsProvider } from "@/hooks/use-ai-extensions"
+import { extensionIdsOfParents, removeAiExtensions } from "@/lib/ai-extensions/store"
 import { useBrowserConnected } from "@/hooks/use-tab-sessions"
 import type { AiProviderId } from "@/lib/providers/registry"
 import { FavoritesView } from "@/components/workspace/favorites-view"
@@ -1229,6 +1231,17 @@ export function AppShell() {
   }
 
   /** Removes sources from a project. The page or file itself is untouched: only Hubble's reference goes. */
+  /** A conversation removed for good takes its AI Extensions (and their text) with it. */
+  function forgetExtensionsOf(workspaceId: string, parents: KnowledgeItemRef[]) {
+    const latest = storeRef.current
+    const workspace = latest?.workspaces.find((entry) => entry.id === workspaceId)
+    if (!latest || !workspace) return
+    const ids = extensionIdsOfParents(workspace, parents)
+    if (ids.length === 0) return
+    persist(removeAiExtensions(latest, workspaceId, ids, createTimestamp()))
+    void deleteContent(workspaceId, ids).catch(() => undefined)
+  }
+
   function handleRemoveSources(workspaceId: string, tabIds: string[]) {
     const before = storeRef.current
     const workspace = before?.workspaces.find((entry) => entry.id === workspaceId)
@@ -1240,7 +1253,9 @@ export function AppShell() {
     recordProjectEvent({ workspaceId, kind: "sources_removed", count: removed.length })
     let undone = false
     const forgetUnlessUndone = () => {
-      if (!undone) resources.forget(workspaceId, tabIds)
+      if (undone) return
+      resources.forget(workspaceId, tabIds)
+      forgetExtensionsOf(workspaceId, removed.map((tab) => ({ kind: "source" as const, tabId: tab.id })))
     }
     toast(`Removed ${removed.length === 1 ? (removed[0]!.title?.trim() || removed[0]!.domain) : `${removed.length} resources`} from ${subjectName(workspace)}`, {
       description: "The original page is untouched.",
@@ -1479,7 +1494,9 @@ export function AppShell() {
     recordProjectEvent({ workspaceId, kind: "sources_removed", count: removed.length })
     let undone = false
     const forgetUnlessUndone = () => {
-      if (!undone) void deleteContent(workspaceId, noteIds).catch(() => undefined)
+      if (undone) return
+      void deleteContent(workspaceId, noteIds).catch(() => undefined)
+      forgetExtensionsOf(workspaceId, removed.map((note) => ({ kind: "note" as const, noteId: note.id })))
     }
     const onlyFiles = removed.every((note) => note.kind === "file")
     toast(`Removed ${removed.length === 1 ? removed[0]!.title : plural(removed.length, onlyFiles ? "file" : "note", onlyFiles ? "files" : "notes")} from ${subjectName(workspace)}`, {
@@ -2186,8 +2203,17 @@ export function AppShell() {
   const reuseWorkspace = reuse ? store.workspaces.find((workspace) => workspace.id === reuse.workspaceId) : undefined
   const captureWorkspace = capture ? store.workspaces.find((workspace) => workspace.id === capture.workspaceId) : undefined
 
+  // AI Extensions change the store from long-running work: always against the latest committed store.
+  const updateForExtensions = (change: (latest: WorkspaceStore) => WorkspaceStore) => {
+    const latest = storeRef.current
+    if (!latest) return
+    const next = change(latest)
+    if (next !== latest) persist(next)
+  }
+
   return (
     <IntelligenceProvider workspaces={store.workspaces}>
+    <AiExtensionsProvider getStore={() => storeRef.current} update={updateForExtensions} ready={hydrated}>
     <CommandPaletteHostContext.Provider value={paletteHost}>
     <ProjectActionsProvider value={projectActions}>
     <MemoryActionsProvider value={memoryActions}>
@@ -2358,6 +2384,7 @@ export function AppShell() {
     </MemoryActionsProvider>
     </ProjectActionsProvider>
     </CommandPaletteHostContext.Provider>
+    </AiExtensionsProvider>
     </IntelligenceProvider>
   )
 }

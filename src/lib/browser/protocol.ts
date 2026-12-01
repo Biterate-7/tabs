@@ -99,7 +99,14 @@ export type BrowserActionName =
    * Hubble for Chrome 0.12+; an older one refuses the action ("update").
    */
   | "read_youtube_transcript"
-  | "request_youtube_access";
+  | "request_youtube_access"
+  /**
+   * Use in AI from Hubble Desktop (src/lib/ai-extensions/handoff.ts): carry a
+   * prompt into an AI app, send it, and bring the reply back as an AI
+   * Extension. Hubble for Chrome 0.14+; an older one refuses the action ("update").
+   */
+  | "start_ai_handoff"
+  | "get_ai_handoff";
 
 export type BrowserCommand<Args = unknown> = {
   id: string;

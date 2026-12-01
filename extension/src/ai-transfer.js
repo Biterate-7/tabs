@@ -278,9 +278,11 @@ export function createTransferRunner(deps) {
     await writeOp(opId, { status: "running", provider });
     let tabId;
     const finish = async (result) => {
-      await writeOp(opId, { status: result.ok ? "done" : "failed", provider, tabId, ...(result.ok ? { result } : {}) });
-      deps.log("ai-transfer-finished", { provider, ok: result.ok, state: result.ok ? result.state : result.error, files: request.files.length });
-      return result;
+      // The tab it ended in, for a caller that carries on there (Use in AI from Hubble Desktop reads the reply: ai-handoff.js).
+      const answer = Number.isInteger(tabId) ? { ...result, tabId } : result;
+      await writeOp(opId, { status: answer.ok ? "done" : "failed", provider, tabId, ...(answer.ok ? { result: answer } : {}) });
+      deps.log("ai-transfer-finished", { provider, ok: answer.ok, state: answer.ok ? answer.state : answer.error, files: request.files.length });
+      return answer;
     };
 
     try {

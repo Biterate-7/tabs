@@ -2,6 +2,7 @@ import { scopedKey } from "@/lib/storage/namespace";
 import { stripWrongTypedTabFields } from "@/lib/tabs/sanitize";
 import { readWorkspaceBrief } from "./brief";
 import { readProjectNotes } from "@/lib/notes/notes";
+import { readAiExtensions } from "@/lib/ai-extensions/store";
 import type { Tab } from "@/lib/tabs/types";
 import type { WorkspaceStore } from "./types";
 
@@ -161,6 +162,11 @@ function repairWorkspaceStore(store: WorkspaceStore): WorkspaceStore {
       const notes = readProjectNotes(workspace.notes);
       if (notes.length > 0) workspace.notes = notes;
       else delete workspace.notes;
+    }
+    if (workspace.aiExtensions !== undefined) {
+      const extensions = readAiExtensions(workspace.aiExtensions);
+      if (extensions.length > 0) workspace.aiExtensions = extensions;
+      else delete workspace.aiExtensions;
     }
   }
   return store;

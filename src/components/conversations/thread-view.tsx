@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { ProviderMark } from "@/components/memory/provider-mark"
 import { FactRow } from "./parts"
+import { threadSize } from "./ai-extensions"
 import { threadContext } from "@/lib/conversations/intelligence/context"
 import { aiProviderName } from "@/lib/providers/registry"
 import { subjectName } from "@/lib/product/subjects"
@@ -79,7 +80,7 @@ export function ThreadView({
         <p className="text-meta text-tertiary">Thread · {thread.providers.map(aiProviderName).join(", ")}</p>
         <h2 className="text-h1 text-foreground">{thread.label}</h2>
         <p className="mt-1 text-body-sm text-muted-foreground">
-          {thread.recordIds.length} conversations from {formatRelativeTime(thread.startedAt, now)} to {formatRelativeTime(thread.updatedAt, now)} · in {thread.workspaceIds.map((id) => subjectName(workspaces.find((workspace) => workspace.id === id) ?? { name: "a project" })).join(", ")}. Grouped by Hubble from shared words and names — not something you set.
+          {threadSize(thread.recordIds, new Map(index.records.map((record) => [record.id, record])))} from {formatRelativeTime(thread.startedAt, now)} to {formatRelativeTime(thread.updatedAt, now)} · in {thread.workspaceIds.map((id) => subjectName(workspaces.find((workspace) => workspace.id === id) ?? { name: "a project" })).join(", ")}. Grouped by Hubble from shared words and names — not something you set.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <Button type="button" variant="secondary" size="lg" onClick={() => void copy()}>

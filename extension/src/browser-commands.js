@@ -46,6 +46,15 @@ export const CONTEXT_ACTIONS = Object.freeze([
 export const YOUTUBE_ACTIONS = Object.freeze(["read_youtube_transcript", "request_youtube_access"]);
 
 /**
+ * Use in AI from Hubble Desktop (src/ai-handoff.js): carry a prompt into an AI
+ * app, send it, and hand the reply back. Only Hubble asks — its page, or Hubble
+ * Desktop over the paired link — and the prompt is bounded like a transfer's.
+ */
+export const HANDOFF_ACTIONS = Object.freeze(["start_ai_handoff", "get_ai_handoff"]);
+const HANDOFF_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const HANDOFF_TEXT_CHARS = 200000;
+
+/**
  * Safelist, not a blocklist: only ever open http/https URLs. This is
  * deliberately stricter than tabs.js's isPrivilegedUrl (which blocklists
  * chrome://, javascript: is not even in that list) because opening a tab is
@@ -252,6 +261,19 @@ export const BROWSER_COMMAND_VALIDATORS = {
   /** Opens the extension's own window asking the person to let it read YouTube pages; resolves with Chrome's answer. */
   request_youtube_access() {
     return ok({});
+  },
+
+  start_ai_handoff(args) {
+    if (typeof args?.handoffId !== "string" || !HANDOFF_ID.test(args.handoffId)) return fail("`handoffId` must be 8–64 letters, digits, - or _.");
+    if (!CONTEXT_PROVIDERS.includes(args?.provider)) return fail(`\`provider\` must be one of ${CONTEXT_PROVIDERS.join(", ")}.`);
+    if (typeof args?.text !== "string" || !args.text.trim() || args.text.length > HANDOFF_TEXT_CHARS) return fail(`\`text\` must be a non-empty string of up to ${HANDOFF_TEXT_CHARS} characters.`);
+    if (args?.resumeUrl !== undefined && !isSafeOpenUrl(args.resumeUrl)) return fail("`resumeUrl` must be an http(s) URL.");
+    return ok({ handoffId: args.handoffId, provider: args.provider, text: args.text, ...(args?.resumeUrl !== undefined ? { resumeUrl: args.resumeUrl } : {}) });
+  },
+
+  get_ai_handoff(args) {
+    if (typeof args?.handoffId !== "string" || !HANDOFF_ID.test(args.handoffId)) return fail("`handoffId` must be 8–64 letters, digits, - or _.");
+    return ok({ handoffId: args.handoffId });
   },
 
   create_browser_window(args) {

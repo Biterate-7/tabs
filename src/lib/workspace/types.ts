@@ -1,6 +1,7 @@
 import type { Tab } from "@/lib/tabs/types";
 import type { Section } from "@/lib/sections/types";
 import type { ProjectNote } from "@/lib/notes/notes";
+import type { AiExtension } from "@/lib/ai-extensions/types";
 
 export type Group = {
   id: string;
@@ -39,6 +40,12 @@ export type Workspace = {
    * the first one.
    */
   notes?: ProjectNote[];
+  /**
+   * AI Extensions: saved conversations carried into another AI app by Use in
+   * AI, with what it answered — each a child of the conversation it names
+   * (src/lib/ai-extensions). Device-local like notes. Absent until the first one.
+   */
+  aiExtensions?: AiExtension[];
   createdAt: number;
   updatedAt: number;
 };

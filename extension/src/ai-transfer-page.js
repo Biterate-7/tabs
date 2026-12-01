@@ -48,6 +48,10 @@
  *           "composer-has-draft" | "no-composer" | "not-inserted" }
  *   submit  { probe, waitMs, confirmMs } → { ok: true } | { ok: false, reason:
  *           "not-ours" | "no-send-button" | "send-disabled" | "not-submitted" }
+ *   signals { prompt, fresh? } →{ ok: true, responding, notice?, stopped? } while
+ *           Hubble waits for a reply (ai-handoff.js): the Stop button, and the
+ *           app's own "provider-error" | "rate-limited" | "sign-in-required"
+ *           notices — read only, never clicked
  */
 export async function hubbleTransferStep(step, args, doc, href) {
   const page = doc || document;
@@ -404,6 +408,77 @@ export async function hubbleTransferStep(step, args, doc, href) {
         if (Date.now() >= sentBy) return { ok: false, reason: "not-submitted" };
         await sleep(200);
       }
+    }
+
+    if (step === "signals") {
+      // While Hubble waits for a reply (ai-handoff.js): is the app still writing, and has it said something went
+      // wrong? Read-only — nothing is clicked or typed. Banners are the app's own notices (alerts, error regions);
+      // a few unmistakable phrases are also looked for in short lines of the page, skipping the message box and any
+      // line of Hubble's own prompt, so a conversation that merely talks about limits is never taken for one.
+      const STOP = /^stop (generating|response|responding|streaming|answer|answering)\b/i;
+      const shown = (el) => el.isConnected && !el.closest("[hidden], [aria-hidden='true']") && (typeof el.checkVisibility !== "function" || el.checkVisibility());
+      const isStop = (el) => Boolean(el) && (el.matches("[data-testid='stop-button']") || STOP.test((el.getAttribute("aria-label") || "").trim()));
+      const responding = [...page.querySelectorAll("button[aria-label], [data-testid='stop-button']")].some((el) => shown(el) && isStop(el));
+      // The person stopping the reply: most apps leave no mark on the page (only Gemini says so), so the press itself is
+      // noticed — a click on the app's own Stop button, or Esc while it writes. Listening only; nothing is prevented.
+      // The listener lives in the extension's isolated world of this page, so it outlasts this step.
+      const STATE = "__hubbleHandoffStop";
+      // A new watch (`fresh`) forgets an earlier press: the person may have regenerated the reply since.
+      if (view[STATE] && input.fresh) view[STATE].pressed = false;
+      if (!view[STATE]) {
+        view[STATE] = { pressed: false };
+        page.addEventListener(
+          "click",
+          (event) => {
+            const target = event.target && event.target.closest ? event.target.closest("button, [role='button']") : null;
+            if (isStop(target)) view[STATE].pressed = true;
+          },
+          true
+        );
+        page.addEventListener(
+          "keydown",
+          (event) => {
+            if (event.key !== "Escape") return;
+            const writing = [...page.querySelectorAll("button[aria-label], [data-testid='stop-button']")].some((el) => shown(el) && isStop(el));
+            if (writing) view[STATE].pressed = true;
+          },
+          true
+        );
+      }
+      const prompt = normalize(input.prompt).toLowerCase();
+      const ours = (text) => prompt.length > 0 && prompt.includes(normalize(text).toLowerCase());
+      const RATE = /\b(?:usage|rate|message) limit\b|\breached (?:your|our|the) (?:usage |message )?limit\b|\bhit (?:your|the) (?:usage )?limit\b|\btoo many (?:requests|messages)\b|\bout of free messages\b/i;
+      const SIGN_IN = /\bsign up and repeat your request\b|\b(?:log|sign) in to (?:continue|keep chatting|get a response)\b/i;
+      const STOPPED = /^(?:you stopped this response|response (?:was )?(?:stopped|interrupted)|stopped generating|claude'?s response was interrupted)\.?$/i;
+      const ERROR = /\bsomething went wrong\b|\ban error (?:occurred|has occurred)\b|\berror (?:generating|in) (?:a |the )?(?:response|message)\b|\bnetwork error\b|\bfailed to (?:get|generate|load) (?:a )?response\b|\bdue to (?:unexpected )?capacity constraints\b|\bat capacity\b/i;
+      let notice;
+      const NOTICES = "[role='alert'], [role='alertdialog'], [aria-live='assertive'], [data-testid*='error'], [class*='error-message'], [class*='errorMessage']";
+      for (const el of page.querySelectorAll(NOTICES)) {
+        if (!shown(el) || el.closest("textarea, [contenteditable='true']")) continue;
+        const text = (el.textContent || "").replace(/\s+/g, " ").trim();
+        if (!text || text.length > 400 || ours(text)) continue;
+        if (RATE.test(text)) notice = "rate-limited";
+        else if (SIGN_IN.test(text)) notice = "sign-in-required";
+        else if (ERROR.test(text)) notice = notice || "provider-error";
+        if (notice === "rate-limited") break;
+      }
+      let stopped = false;
+      if (page.body && typeof page.createTreeWalker === "function") {
+        const walker = page.createTreeWalker(page.body, 4);
+        let checked = 0;
+        for (let node = walker.nextNode(); node && checked < 20000; node = walker.nextNode()) {
+          checked += 1;
+          const text = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+          if (text.length < 12 || text.length > 140) continue;
+          const parent = node.parentElement;
+          if (!parent || parent.closest("textarea, [contenteditable='true'], script, style, noscript") || !shown(parent) || ours(text)) continue;
+          if (STOPPED.test(text)) stopped = true;
+          else if (!notice && RATE.test(text) && /^you|limit/i.test(text)) notice = "rate-limited";
+          else if (!notice && SIGN_IN.test(text)) notice = "sign-in-required";
+        }
+      }
+      if (view[STATE].pressed) stopped = true;
+      return { ok: true, responding, ...(notice ? { notice } : {}), ...(stopped ? { stopped: true } : {}) };
     }
 
     return { ok: false, reason: "unsupported" };

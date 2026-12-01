@@ -10,6 +10,7 @@ import { PageHeader } from "@/components/ui/page-header"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ProviderMark } from "@/components/memory/provider-mark"
 import { ConversationDetail } from "./conversation-detail"
+import { threadSize } from "./ai-extensions"
 import { LinkReview } from "./link-review"
 import { FactRow, InsightCard } from "./parts"
 import { ThreadView } from "./thread-view"
@@ -32,7 +33,7 @@ import type { QueryAnswer } from "@/lib/conversations/intelligence/retrieve"
 import type { SemanticStatus } from "@/lib/conversations/intelligence/semantic-client"
 import type { Workspace } from "@/lib/workspace/types"
 
-type Selection = { kind: "record"; id: string; focus?: number } | { kind: "thread"; id: string } | { kind: "review" } | undefined
+type Selection = { kind: "record"; id: string; focus?: number; extension?: string } | { kind: "thread"; id: string } | { kind: "review" } | undefined
 type Sort = "newest" | "oldest"
 
 /** Where on-device meaning stands, in a few words for the status line. */
@@ -108,7 +109,15 @@ export function ConversationsView({
   const correct = (factId: string, correction: Omit<FactCorrection, "at">) => {
     if (!updateSettings((current) => correctFact(current, factId, correction, Date.now()))) toast.error("Your correction couldn't be saved in this browser.")
   }
-  const open = (recordId: string, evidence?: Evidence) => setSelection({ kind: "record", id: recordId, ...(evidence ? { focus: evidence.messageIndex } : {}) })
+  const open = (recordId: string, evidence?: Evidence) => {
+    // An AI Extension opens inside the conversation it extends.
+    const child = recordById.get(recordId)?.extension
+    if (child && recordById.has(child.parentId)) {
+      setSelection({ kind: "record", id: child.parentId, extension: child.id })
+      return
+    }
+    setSelection({ kind: "record", id: recordId, ...(evidence ? { focus: evidence.messageIndex } : {}) })
+  }
 
   // Words answer at once; when the on-device model is ready, the answer is refined by meaning (a newer question wins).
   const asked = useRef(0)
@@ -136,6 +145,8 @@ export function ConversationsView({
   const shown = useMemo(() => {
     const terms = filter.trim().toLowerCase().split(/\s+/).filter(Boolean)
     const list = records.filter((record) => {
+      // AI Extensions are listed under their conversation, never as conversations of their own.
+      if (record.extension) return false
       if (provider !== "all" && record.provider !== provider) return false
       if (project !== "all" && record.workspaceId !== project) return false
       if (terms.length === 0) return true
@@ -152,7 +163,7 @@ export function ConversationsView({
   if (selectedRecord) {
     body = (
       <ConversationDetail
-        key={`${selectedRecord.id}:${selection?.kind === "record" ? (selection.focus ?? "") : ""}`}
+        key={`${selectedRecord.id}:${selection?.kind === "record" ? `${selection.focus ?? ""}:${selection.extension ?? ""}` : ""}`}
         record={selectedRecord}
         index={index}
         settings={settings}
@@ -175,6 +186,7 @@ export function ConversationsView({
           setSelection(undefined)
           onRemoveItem(selectedRecord.workspaceId, selectedRecord.ref)
         }}
+        {...(selection?.kind === "record" && selection.extension ? { openExtension: selection.extension } : {})}
       />
     )
   } else if (selection?.kind === "review") {
@@ -301,7 +313,7 @@ export function ConversationsView({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-body text-foreground">{thread.label}</span>
                       <span className="block truncate text-meta text-tertiary">
-                        {thread.recordIds.length} conversations · {thread.workspaceIds.map(workspaceName).join(", ")}
+                        {threadSize(thread.recordIds, recordById)} · {thread.workspaceIds.map(workspaceName).join(", ")}
                       </span>
                     </span>
                     <span className="shrink-0 text-meta text-tertiary">{formatRelativeTime(thread.updatedAt, now)}</span>
@@ -314,7 +326,7 @@ export function ConversationsView({
 
         <section aria-label="All conversations">
           <div className="flex flex-wrap items-center gap-2 border-b border-subtle pb-2">
-            <h2 className="mr-auto text-eyebrow text-tertiary">All conversations · {records.length}</h2>
+            <h2 className="mr-auto text-eyebrow text-tertiary">All conversations · {records.filter((record) => !record.extension).length}</h2>
             <label className="relative min-w-0 sm:w-56">
               <span className="sr-only">Filter conversations</span>
               <Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter by title or topic" className="h-7" />
