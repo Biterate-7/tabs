@@ -53,6 +53,10 @@ export type HandoffStatus = {
   submitted: boolean;
   /** Chrome's own reason code (see ./words.ts `handoffErrorOf`). */
   error?: string;
+  /** On a failed run: the step Chrome was in when it stopped. */
+  failedStage?: HandoffStage;
+  /** Chrome's steps for this run, in order (stage names and reason codes only). */
+  trace?: { at: number; stage: string; error?: string }[];
   detail?: string;
   chatUrl?: string;
   chatTitle?: string;
@@ -80,6 +84,15 @@ export function readHandoffStatus(raw: unknown, handoffId: string, provider: AiP
   }
   if (isProviderChatUrl(provider, source.chatUrl)) status.chatUrl = source.chatUrl;
   if (typeof source.chatTitle === "string" && source.chatTitle.trim()) status.chatTitle = source.chatTitle.trim().slice(0, AI_EXTENSION_LIMITS.chatTitle);
+  if (stage === "failed" && HANDOFF_STAGES.includes(source.failedStage as HandoffStage) && source.failedStage !== "failed") status.failedStage = source.failedStage as HandoffStage;
+  if (Array.isArray(source.trace)) {
+    const trace = source.trace
+      .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object")
+      .filter((entry) => typeof entry.at === "number" && Number.isFinite(entry.at) && typeof entry.stage === "string" && CODE.test(entry.stage))
+      .map((entry) => ({ at: entry.at as number, stage: entry.stage as string, ...(typeof entry.error === "string" && CODE.test(entry.error) ? { error: entry.error } : {}) }))
+      .slice(-AI_EXTENSION_LIMITS.trace);
+    if (trace.length > 0) status.trace = trace;
+  }
   if (typeof source.progressChars === "number" && Number.isInteger(source.progressChars) && source.progressChars >= 0) status.progressChars = source.progressChars;
   if (stage === "done") {
     const reply = source.reply as Record<string, unknown> | undefined;
@@ -149,9 +162,24 @@ export function handoffErrorOf(code: string | undefined): AiExtensionError {
  * command.
  */
 export function transportErrorOf(error: string): AiExtensionError {
-  if (/unknown or disallowed browser action|no handler registered/i.test(error)) return "extension-outdated";
-  if (/desktop-unreachable|not-paired|extension-unreachable|no browser extension|timed out/i.test(error)) return "extension-unavailable";
+  if (/unknown or disallowed browser action|no handler registered|doesn't ask chrome that|unknown-action/i.test(error)) return "extension-outdated";
+  if (/desktop-unreachable|not-paired|extension-unreachable|no browser extension|timed out|timed-out/i.test(error)) return "extension-unavailable";
   return "failed";
+}
+
+/**
+ * What exactly the link said, for the record's detail: the step it stopped
+ * at, in words a person can act on. Never "something went wrong" alone.
+ */
+export function transportDetailOf(error: string, action: (typeof HANDOFF_ACTIONS)[keyof typeof HANDOFF_ACTIONS]): string {
+  const what = action === HANDOFF_ACTIONS.start ? "Hubble's request to start" : "Hubble's question about the run";
+  if (/^desktop-unreachable$|not-paired/i.test(error)) return "Hubble for Chrome isn't connected to Hubble Desktop (Settings → Hubble for Chrome)";
+  if (/extension-unreachable/i.test(error)) return `${what} was never collected: Chrome didn't wake Hubble for Chrome (is Chrome open, with the extension on?)`;
+  if (/timed out|timed-out/i.test(error)) return `Hubble for Chrome took ${what.toLowerCase().replace("hubble's ", "")} but didn't answer in time`;
+  if (/busy/i.test(error)) return "Too many requests were waiting for Chrome; try again in a moment";
+  if (/invalid/i.test(error)) return `${what} was refused as malformed (the prompt may be too long)`;
+  if (/unknown-action/i.test(error)) return "This Hubble Desktop doesn't know how to ask Chrome for this";
+  return `Link error: ${error}`.slice(0, AI_EXTENSION_LIMITS.detail);
 }
 
 /** The reply's fingerprint: what tells a second delivery of the same reply from a new one. */

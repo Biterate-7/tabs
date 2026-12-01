@@ -3,6 +3,8 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import type { ReactNode } from "react"
 import { sendBrowserCommand } from "@/lib/browser/bridge"
+import { desktopExtensionLink } from "@/lib/platform/desktop"
+import { isDesktop } from "@/lib/platform/detect"
 import { createAiExtensionRunner } from "@/lib/ai-extensions/orchestrator"
 import { deleteContent, getContent, putContent } from "@/lib/resources/content-store"
 import type { AiExtensionRunner, LiveRun } from "@/lib/ai-extensions/orchestrator"
@@ -32,7 +34,12 @@ const access: StoreAccess = { getStore: () => null, update: () => {} }
 /** The runner, wired to the content store and the browser bridge; `access` is read each time it is used. */
 function createRunner(access: StoreAccess): AiExtensionRunner {
   return createAiExtensionRunner({
-    command: (action, args, options) => sendBrowserCommand(action, args, { timeoutMs: options.timeoutMs, background: options.background }),
+    // In Hubble Desktop, straight over the paired link: its own reasons ("not-paired", "extension-unreachable" — Chrome
+    // never collected it —, "timed-out", "busy") reach the record as they are, instead of the bridge's one "unreachable".
+    command: (action, args, options) =>
+      isDesktop()
+        ? desktopExtensionLink.command(action, args, { timeoutMs: options.timeoutMs, wake: !options.background })
+        : sendBrowserCommand(action, args, { timeoutMs: options.timeoutMs, background: options.background }),
     getStore: () => access.getStore(),
     update: (change) => access.update(change),
     putContent: (workspaceId, id, content) => putContent(workspaceId, id, content),
@@ -40,6 +47,9 @@ function createRunner(access: StoreAccess): AiExtensionRunner {
     deleteContent: (workspaceId, id) => deleteContent(workspaceId, [id]),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    // One line per event, keyed by the extension's id — the same id Hubble for Chrome logs as `handoffId`
+    // (its service worker console), so one run can be followed across both. Ids, stages and codes only.
+    log: (event, data) => console.info(`[Hubble] ${event}`, data),
   })
 }
 

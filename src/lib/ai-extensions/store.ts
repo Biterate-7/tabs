@@ -6,7 +6,7 @@ import type { KnowledgeItemRef } from "@/lib/memory/items";
 import type { AiProviderId } from "@/lib/providers/registry";
 import type { ResourceContent } from "@/lib/resources/types";
 import type { Workspace, WorkspaceStore } from "@/lib/workspace/types";
-import type { AiExtension, AiExtensionError, AiExtensionFocus, AiExtensionFocusKind, AiExtensionStage, AiExtensionText } from "./types";
+import type { AiExtension, AiExtensionError, AiExtensionFocus, AiExtensionFocusKind, AiExtensionStage, AiExtensionText, AiExtensionTraceEntry } from "./types";
 
 /**
  * The AI Extensions on a project (`Workspace.aiExtensions`): reading them
@@ -63,6 +63,24 @@ export function isProviderChatUrl(provider: AiProviderId, url: unknown): url is 
   }
 }
 
+/** Where a run failed: a side and a stage name (`chrome:inserting`, `hubble:connecting`). */
+export const FAILED_AT = /^(?:hubble|chrome):[a-z][a-z-]{1,40}$/;
+const TRACE_WORD = /^[a-z][a-z-]{1,40}$/;
+
+/** A run's trace, re-read: well-formed entries only, in time order, bounded. */
+export function readTrace(raw: unknown): AiExtensionTraceEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AiExtensionTraceEntry[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const source = entry as Record<string, unknown>;
+    const at = time(source.at);
+    if (at === undefined || (source.side !== "hubble" && source.side !== "chrome") || typeof source.stage !== "string" || !TRACE_WORD.test(source.stage)) continue;
+    out.push({ at, side: source.side, stage: source.stage, ...(typeof source.error === "string" && TRACE_WORD.test(source.error) ? { error: source.error } : {}) });
+  }
+  return out.sort((a, b) => a.at - b.at).slice(-AI_EXTENSION_LIMITS.trace);
+}
+
 /** One stored extension, re-read field by field; `undefined` when it is not one. */
 export function readAiExtension(raw: unknown): AiExtension | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -99,6 +117,10 @@ export function readAiExtension(raw: unknown): AiExtension | undefined {
   if (AI_EXTENSION_ERRORS.includes(source.error as AiExtensionError) && (stage === "failed" || stage === "interrupted")) extension.error = source.error as AiExtensionError;
   const detail = clean(source.detail, AI_EXTENSION_LIMITS.detail);
   if (detail && extension.error) extension.detail = detail;
+  const failedAt = typeof source.failedAt === "string" && FAILED_AT.test(source.failedAt) ? source.failedAt : undefined;
+  if (failedAt && (stage === "failed" || stage === "interrupted")) extension.failedAt = failedAt;
+  const trace = readTrace(source.trace);
+  if (trace.length > 0) extension.trace = trace;
   if (source.submitted === true) extension.submitted = true;
   const submittedAt = time(source.submittedAt);
   if (submittedAt !== undefined) extension.submittedAt = submittedAt;
@@ -173,7 +195,7 @@ export function addAiExtension(store: WorkspaceStore, workspaceId: string, exten
 }
 
 export type AiExtensionPatch = Partial<
-  Pick<AiExtension, "stage" | "error" | "detail" | "submitted" | "submittedAt" | "completedAt" | "attempts" | "responseChars" | "responseHash" | "chatUrl" | "chatTitle" | "partial" | "truncated">
+  Pick<AiExtension, "stage" | "error" | "detail" | "failedAt" | "trace" | "submitted" | "submittedAt" | "completedAt" | "attempts" | "responseChars" | "responseHash" | "chatUrl" | "chatTitle" | "partial" | "truncated">
 >;
 
 /**
@@ -196,6 +218,7 @@ export function updateAiExtension(store: WorkspaceStore, workspaceId: string, id
       if (next.stage !== "failed" && next.stage !== "interrupted") {
         delete next.error;
         delete next.detail;
+        delete next.failedAt;
       }
       if (next.chatUrl !== undefined && !isProviderChatUrl(next.provider, next.chatUrl)) delete next.chatUrl;
       const copy = [...list];

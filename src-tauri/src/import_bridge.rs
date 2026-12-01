@@ -1237,12 +1237,24 @@ pub fn desktop_link_paired(state: tauri::State<'_, ImportBridgeState>) -> bool {
 pub async fn desktop_link_command(app: AppHandle, state: tauri::State<'_, ImportBridgeState>, action: String, args: Value, timeout_ms: u64, wake: bool) -> Result<Value, String> {
     let bridge = Arc::clone(&state.0);
     let ttl = Duration::from_millis(timeout_ms.clamp(1_000, extension_link::MAX_COMMAND_TTL.as_millis() as u64));
+    // Use in AI's handoff id (also logged by Hubble's runner and by Hubble for Chrome), so one run can be followed
+    // through all three. Only an id-shaped value is logged.
+    let handoff_id = args
+        .get("handoffId")
+        .and_then(Value::as_str)
+        .filter(|id| id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .map(str::to_owned)
+        .unwrap_or_default();
     let queued = bridge.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).link.queue_command(&action, args, ttl, Instant::now());
     let (id, receiver) = match queued {
         Ok(queued) => queued,
-        Err(error) => return Ok(json!({ "ok": false, "error": error })),
+        Err(error) => {
+            log("command-refused", &[("action", &action), ("handoffId", &handoff_id), ("error", &error)]);
+            return Ok(json!({ "ok": false, "error": error }));
+        }
     };
-    log("command-queued", &[("commandId", &id), ("action", &action), ("wake", if wake { "yes" } else { "no" })]);
+    log("command-queued", &[("commandId", &id), ("action", &action), ("handoffId", &handoff_id), ("wake", if wake { "yes" } else { "no" })]);
+    let command_id = id.clone();
     let waker = app.clone();
     let (answer, woke) = tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
@@ -1289,7 +1301,10 @@ pub async fn desktop_link_command(app: AppHandle, state: tauri::State<'_, Import
     })
     .await
     .map_err(|e| e.to_string())?;
-    log("command-finished", &[("action", &action), ("ok", if answer["ok"] == true { "yes" } else { "no" })]);
+    log(
+        "command-finished",
+        &[("commandId", &command_id), ("action", &action), ("handoffId", &handoff_id), ("ok", if answer["ok"] == true { "yes" } else { "no" }), ("error", answer["error"].as_str().unwrap_or(""))],
+    );
     // Waking Chrome brought it to the front. For a question (not "open these in Chrome") the person is still working
     // in Hubble, so its window comes back.
     if woke && !matches!(action.as_str(), "open_url" | "open_tabs" | "open_session" | "request_context_access" | "start_ai_handoff") {

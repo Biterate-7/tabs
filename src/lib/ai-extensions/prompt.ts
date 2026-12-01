@@ -94,9 +94,26 @@ export function buildExtensionPrompt(input: {
     budget: input.budget ?? 12_000,
     attachOriginals: false,
   });
-  const prompt = plan.text;
-  const at = prompt.lastIndexOf(REQUEST_MARK);
-  const context = (at === -1 ? prompt : prompt.slice(0, at)).trimEnd();
   const sources = plan.items.filter((item) => item.strategy !== "unavailable").map((item) => item.ref);
-  return { prompt, context, request, limit: plan.limit, overLimit: plan.overLimit, sources, promptHash: contentHash({ text: prompt }) };
+  return { ...extensionPromptOf({ text: plan.text, request, limit: plan.limit, sources }), overLimit: plan.overLimit };
+}
+
+/**
+ * An extension's prompt from text already written — Use in AI's own message
+ * (lib/ai-transfer/package), as the person left it in the dialog, edits and
+ * all. What is sent is exactly `text`; `context` is it without its closing
+ * request, when it has the request's mark.
+ */
+export function extensionPromptOf(input: { text: string; request: string; limit: number; sources: readonly KnowledgeItemRef[] }): ExtensionPrompt {
+  const at = input.text.lastIndexOf(REQUEST_MARK);
+  const context = (at === -1 ? input.text : input.text.slice(0, at)).trimEnd();
+  return {
+    prompt: input.text,
+    context,
+    request: input.request,
+    limit: input.limit,
+    overLimit: input.text.length > input.limit,
+    sources: input.sources.slice(0, AI_EXTENSION_LIMITS.sources),
+    promptHash: contentHash({ text: input.text }),
+  };
 }

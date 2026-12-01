@@ -1,7 +1,7 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
-import { Check, ClipboardCopy, Download, Loader2, Search, Send } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { Check, ClipboardCopy, Download, Loader2, RotateCcw, Search, Send } from "lucide-react"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -11,7 +11,13 @@ import { Textarea } from "@/components/ui/textarea"
 import { RichText } from "@/components/rich-text/rich-text"
 import { ProviderBadge, ProviderMark } from "./provider-mark"
 import { useAiTransfer } from "@/hooks/use-ai-transfer"
+import { useAiExtensionRunner, useLiveRun } from "@/hooks/use-ai-extensions"
 import { useProjectContents } from "@/hooks/use-project-contents"
+import { extensionPromptOf } from "@/lib/ai-extensions/prompt"
+import { canRetry, errorWords as extensionErrorWords, failedAtWords, handoffStepWords, stageWords } from "@/lib/ai-extensions/words"
+import { conversationRecordsOf } from "@/lib/conversations/intelligence/canonical"
+import { desktopExtensionLink } from "@/lib/platform/desktop"
+import { isDesktop } from "@/lib/platform/detect"
 import { packageTransfer } from "@/lib/ai-transfer/package"
 import { errorWords, stateWords } from "@/lib/ai-transfer/protocol"
 import { findKnowledgeItem, KNOWLEDGE_TYPE_LABEL, knowledgeItemsOf, refKey } from "@/lib/memory/items"
@@ -23,8 +29,36 @@ import { getFile } from "@/lib/resources/content-store"
 import { cn } from "@/lib/utils"
 import type { ItemStrategy, TransferMode } from "@/lib/ai-transfer/package"
 import type { KnowledgeItem, KnowledgeItemRef } from "@/lib/memory/items"
+import type { AiExtension } from "@/lib/ai-extensions/types"
+import type { ConversationRecord } from "@/lib/conversations/intelligence/types"
 import type { AiProviderId } from "@/lib/providers/registry"
 import type { Workspace } from "@/lib/workspace/types"
+
+/**
+ * Hubble Desktop: whether a Hubble for Chrome is paired with this app — what
+ * lets Use in AI send for the person and bring the reply back (the same
+ * handoff as a conversation's own Use in AI, lib/ai-extensions). Null while
+ * it is being asked; false outside Hubble Desktop.
+ */
+function useDesktopLinkPaired(open: boolean): boolean | null {
+  const [paired, setPaired] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!open || !isDesktop()) return
+    let live = true
+    desktopExtensionLink
+      .paired()
+      .then((value) => {
+        if (live) setPaired(value === true)
+      })
+      .catch(() => {
+        if (live) setPaired(false)
+      })
+    return () => {
+      live = false
+    }
+  }, [open])
+  return isDesktop() ? paired : false
+}
 
 const LENGTHS = [
   { value: "short", label: "Short", budget: 5_000 },
@@ -85,6 +119,7 @@ export function ReuseDialog({
   initialProvider,
   onCopied,
   onTransferred,
+  onOpenExtension,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -96,6 +131,8 @@ export function ReuseDialog({
   onCopied?: (info: { items: number; chars: number }) => void
   /** A transfer reached the AI app's message box (and was sent, when `sent`). */
   onTransferred?: (info: { items: number; provider: AiProviderId; sent: boolean }) => void
+  /** Hubble Desktop: open the conversation a reply was saved under, on that AI Extension. */
+  onOpenExtension?: (target: { recordId: string; extensionId: string }) => void
 }) {
   const items = useMemo(() => {
     const listed = knowledgeItemsOf(workspace)
@@ -156,13 +193,38 @@ export function ReuseDialog({
   const stale = draft !== null && draft !== plan.text
   const strategies = useMemo(() => new Map(plan.items.map((item) => [item.key, item])), [plan.items])
   const files = plan.items.filter((item) => item.fileName)
-  const running = transfer.run.status === "running"
   const overLimit = draft === null ? plan.overLimit : draft.length > plan.limit
+
+  // Hubble Desktop: the handoff (lib/ai-extensions) — Hubble for Chrome opens the app, sends this, waits for the reply,
+  // and Hubble keeps the reply under the first chosen saved conversation. Without a paired Chrome, or with no saved
+  // conversation chosen to keep the reply under, it is copy & open as before — and the dialog says which and why.
+  const runner = useAiExtensionRunner()
+  const linkPaired = useDesktopLinkPaired(open)
+  const records = useMemo(() => (projectContents ? conversationRecordsOf([workspace], contents) : []), [projectContents, workspace, contents])
+  const parentRecord = useMemo<ConversationRecord | undefined>(() => {
+    for (const ref of refs) {
+      const record = records.find((entry) => !entry.extension && entry.workspaceId === workspace.id && refKey(entry.ref) === refKey(ref))
+      if (record) return record
+    }
+    return undefined
+  }, [refs, records, workspace.id])
+  const [handoff, setHandoff] = useState<{ id: string; recordId: string; parentTitle: string; provider: AiProviderId } | null>(null)
+  const [handoffProblem, setHandoffProblem] = useState<string | null>(null)
+  const handoffRecord = handoff ? workspace.aiExtensions?.find((entry) => entry.id === handoff.id) : undefined
+  const handoffBusy = handoff !== null && (handoffRecord === undefined || !["completed", "failed", "interrupted"].includes(handoffRecord.stage))
+  const desktopApp = support?.available === false && support.reason === "desktop"
+  const canHandoff = desktopApp && runner !== null && linkPaired === true
+  const viaHandoff = canHandoff && parentRecord !== undefined
+  const running = transfer.run.status === "running" || handoffBusy
 
   function setProvider(next: AiProviderId) {
     setProviderState(next)
     setDraft(null)
     transfer.reset()
+    if (!handoffBusy) {
+      setHandoff(null)
+      setHandoffProblem(null)
+    }
     try {
       window.localStorage.setItem(PROVIDER_KEY, next)
     } catch {
@@ -173,6 +235,11 @@ export function ReuseDialog({
   function changed() {
     setCopy({ status: "idle" })
     transfer.reset()
+    // A finished handoff's line gives way to the next message; a running one stays until it ends.
+    if (!handoffBusy) {
+      setHandoff(null)
+      setHandoffProblem(null)
+    }
   }
 
   function toggle(item: KnowledgeItem) {
@@ -227,6 +294,26 @@ export function ReuseDialog({
     if (outcome.status === "done") onTransferred?.({ items: refs.length, provider, sent: outcome.result.state === "submitted" })
   }
 
+  /** Hubble Desktop: send it through Hubble for Chrome and keep the reply under the chosen conversation. Only on the person's press. */
+  async function startHandoff() {
+    if (!runner || !parentRecord || running || overLimit || empty) return
+    setHandoffProblem(null)
+    const created = await runner.create({
+      workspaceId: workspace.id,
+      parent: { ref: parentRecord.ref, identity: parentRecord.identity, title: parentRecord.title },
+      provider,
+      instruction: request,
+      focus: { kind: "conversation" },
+      prompt: extensionPromptOf({ text, request, limit: plan.limit, sources: refs }),
+    })
+    if (!created.ok) {
+      setHandoffProblem("Hubble couldn't keep this on this device, so nothing was sent.")
+      return
+    }
+    setHandoff({ id: created.id, recordId: parentRecord.id, parentTitle: parentRecord.title, provider })
+    onTransferred?.({ items: refs.length, provider, sent: true })
+  }
+
   async function saveOriginal(noteId: string, name: string) {
     const stored = await getFile(workspace.id, noteId).catch(() => undefined)
     if (stored) await saveFile(name, new Uint8Array(stored.bytes), stored.type || "application/octet-stream").catch(() => false)
@@ -236,10 +323,11 @@ export function ReuseDialog({
   const providerName = AI_PROVIDERS[provider].name
   const nothingChosen = refs.length === 0
   const empty = text.trim().length === 0 || (nothingChosen && draft === null)
-  const desktop = support?.available === false && support.reason === "desktop"
+  const desktop = desktopApp
 
   // While Hubble looks for the extension (a moment), the button reads as it will with it, disabled.
-  const primaryLabel = canTransfer || support === null ? (mode === "send" ? `Send to ${providerName}` : `Open in ${providerName}`) : `Copy & open ${providerName}`
+  const primaryLabel =
+    viaHandoff || canTransfer || support === null || (desktopApp && linkPaired === null) ? (viaHandoff || mode === "send" ? `Send to ${providerName}` : `Open in ${providerName}`) : `Copy & open ${providerName}`
 
   const savedFiles = files.filter((item) => item.ref.kind === "note")
   const offerSaves = copy.status === "copied" && copy.opened && savedFiles.length > 0
@@ -262,7 +350,9 @@ export function ReuseDialog({
           <DialogDescription>
             {canTransfer
               ? `Bring what you choose from ${name} into a new chat. Nothing is sent unless you choose Send automatically.`
-              : `Copy what you choose from ${name} into any AI chat. The app receives only this text.`}
+              : canHandoff
+                ? `Hubble for Chrome opens ${providerName}, sends what you choose from ${name}, waits for the reply and keeps it under the conversation you chose. Nothing is sent until you press Send.`
+                : `Copy what you choose from ${name} into any AI chat. The app receives only this text.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -490,15 +580,36 @@ export function ReuseDialog({
 
         <DialogFooter className="items-center gap-3 sm:justify-between">
           <div role="status" className="flex min-w-0 flex-col gap-1 text-meta text-muted-foreground" data-transfer-status>
-            <TransferStatus
-              run={transfer.run}
-              provider={provider}
-              copy={copy}
-              support={support}
-              desktop={desktop}
-              onRetry={() => void startTransfer()}
-              onCopy={() => void copyText()}
-            />
+            {handoff ? (
+              <HandoffProgress
+                handoff={handoff}
+                extension={handoffRecord}
+                onRetry={() => runner?.retry(workspace.id, handoff.id)}
+                {...(onOpenExtension ? { onOpen: () => onOpenExtension({ recordId: handoff.recordId, extensionId: handoff.id }) } : {})}
+              />
+            ) : handoffProblem ? (
+              <span className="text-destructive">{handoffProblem}</span>
+            ) : desktopApp && copy.status === "idle" && linkPaired !== null ? (
+              <span data-handoff-hint>
+                {viaHandoff
+                  ? `${providerName}'s reply will be kept under “${parentRecord!.title}”.`
+                  : canHandoff
+                    ? "To have Hubble send this and bring the reply back, include a saved conversation — the reply is kept under it. Without one, Hubble copies the message and opens the app."
+                    : !runner
+                      ? "Hubble Desktop can't type into your browser, so it copies the message and opens the app for you to paste."
+                      : "Connect Hubble for Chrome (Settings → Hubble for Chrome) to have Hubble send this and bring the reply back. Until then, Hubble copies the message and opens the app."}
+              </span>
+            ) : (
+              <TransferStatus
+                run={transfer.run}
+                provider={provider}
+                copy={copy}
+                support={support}
+                desktop={desktop}
+                onRetry={() => void startTransfer()}
+                onCopy={() => void copyText()}
+              />
+            )}
             {offerSaves && (
               <span className="flex flex-wrap items-center gap-1">
                 Its files are in the message as text. To attach the originals yourself, save them:
@@ -519,8 +630,9 @@ export function ReuseDialog({
             </Button>
             <Button
               type="button"
-              onClick={() => void (canTransfer ? startTransfer() : copyAndOpen())}
-              disabled={empty || running || support === null || (canTransfer && overLimit)}
+              onClick={() => void (viaHandoff ? startHandoff() : canTransfer ? startTransfer() : copyAndOpen())}
+              disabled={empty || running || support === null || (desktopApp && linkPaired === null) || ((canTransfer || viaHandoff) && overLimit)}
+              data-handoff={viaHandoff ? "" : undefined}
               data-transfer-action
             >
               {running ? <Loader2 className="animate-spin" aria-hidden /> : <Send />} {primaryLabel}
@@ -529,6 +641,71 @@ export function ReuseDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+/**
+ * A handoff started here, as it goes: Chrome's own step while it runs (above
+ * all, that Chrome is waiting for the person to allow access), then where the
+ * reply was kept — or exactly where it stopped, with the handoff's id.
+ */
+function HandoffProgress({
+  handoff,
+  extension,
+  onRetry,
+  onOpen,
+}: {
+  handoff: { id: string; parentTitle: string; provider: AiProviderId }
+  extension: AiExtension | undefined
+  onRetry: () => void
+  onOpen?: () => void
+}) {
+  const live = useLiveRun(handoff.id)
+  const stage = live?.stage ?? extension?.stage ?? "preparing"
+  const app = AI_PROVIDERS[handoff.provider].name
+  if (stage === "completed") {
+    return (
+      <span className="flex flex-wrap items-center gap-1.5" data-handoff-stage="completed">
+        <span className="text-foreground">
+          Done — {app}&apos;s reply{extension?.responseChars ? ` (${extension.responseChars.toLocaleString()} characters)` : ""} is saved under “{handoff.parentTitle}” as an AI Extension.
+        </span>
+        {onOpen && (
+          <Button type="button" size="xs" variant="ghost" onClick={onOpen}>
+            Open it
+          </Button>
+        )}
+      </span>
+    )
+  }
+  if (stage === "failed" || stage === "interrupted") {
+    return (
+      <span className="flex flex-col gap-0.5" data-handoff-stage={stage} data-handoff-error={extension?.error}>
+        <span className="text-destructive">
+          {extensionErrorWords(extension?.error, handoff.provider)}
+          {extension?.detail ? ` (${extension.detail})` : ""}
+        </span>
+        {extension?.failedAt && <span data-handoff-failed-at={extension.failedAt}>Stopped at: {failedAtWords(extension.failedAt)} · handoff {handoff.id}</span>}
+        {extension && canRetry(extension) && (
+          <span className="flex gap-1">
+            <Button type="button" size="xs" variant="ghost" onClick={onRetry}>
+              <RotateCcw /> Try again
+            </Button>
+            {onOpen && (
+              <Button type="button" size="xs" variant="ghost" onClick={onOpen}>
+                Details
+              </Button>
+            )}
+          </span>
+        )}
+      </span>
+    )
+  }
+  return (
+    <span className="flex items-center gap-1.5" data-handoff-stage={stage} data-handoff-step={live?.handoff}>
+      <Loader2 className="size-3.5 animate-spin" aria-hidden />
+      {handoffStepWords(live?.handoff, handoff.provider) ?? stageWords(stage, handoff.provider)}
+      {live?.progressChars ? ` · ${live.progressChars.toLocaleString()} characters so far` : ""}
+    </span>
   )
 }
 

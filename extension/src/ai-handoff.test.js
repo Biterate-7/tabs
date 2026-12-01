@@ -218,3 +218,32 @@ describe("apps that draw the question's Markdown", () => {
     expect(replyAfterPrompt([{ role: "user", text: shown }, { role: "assistant", text: "Risks: …" }], PROMPT)).toBe("Risks: …");
   });
 });
+
+describe("diagnostics", () => {
+  it("a failure says the step it happened in, keeps the run's trace, and logs each step under the handoff id", async () => {
+    const w = world({ transfer: { ok: false, error: "not-inserted", detail: "insert: editor refused", tabId: 7 } });
+    await w.start();
+    const status = await w.settle();
+    expect(status).toMatchObject({ stage: "failed", error: "not-inserted", failedStage: "submitting", detail: "insert: editor refused" });
+    expect(status.trace.map((entry) => entry.stage)).toEqual(["starting", "opening-provider", "inserting", "submitting", "failed"]);
+    expect(status.trace.at(-1)).toMatchObject({ stage: "failed", error: "not-inserted" });
+    const steps = w.state.logs.filter(([event]) => event === "ai-handoff-stage");
+    expect(steps.length).toBe(5);
+    expect(steps.every(([, fields]) => fields.handoffId === ID)).toBe(true);
+    expect(steps.at(-1)[1]).toMatchObject({ stage: "failed", failedStage: "submitting", error: "not-inserted" });
+    // Never the prompt or the reply in a log line.
+    expect(JSON.stringify(w.state.logs)).not.toContain("invoicing");
+  });
+
+  it("a finished run has its trace and no failed step; a reason the transfer gives that Hubble doesn't name is passed on", async () => {
+    const ok = world({ reads: [read("Done"), read("Done")] });
+    await ok.start();
+    const done = await ok.settle();
+    expect(done.failedStage).toBeUndefined();
+    expect(done.trace.map((entry) => entry.stage)).toEqual(expect.arrayContaining(["starting", "waiting-for-reply", "done"]));
+
+    const odd = world({ transfer: { ok: false, error: "attach-failed", tabId: 7 } });
+    await odd.start();
+    expect(await odd.settle()).toMatchObject({ stage: "failed", error: "not-submitted", detail: "transfer: attach-failed" });
+  });
+});

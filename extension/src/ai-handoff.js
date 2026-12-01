@@ -40,6 +40,8 @@ export const HANDOFF_KEY = "hubble_ai_handoffs";
 // Few, because a running one keeps its prompt (to find it in the chat after the worker restarts) and a finished one its
 // reply, and chrome.storage.session holds 10 MB. The prompt is dropped once the run ends.
 const HANDOFFS_KEPT = 8;
+/** Stage changes kept per run (a retry adds to the same run's trace). */
+export const HANDOFF_TRACE_KEPT = 40;
 
 export const HANDOFF_TIMING = {
   /** A reply that hasn't started this long after sending isn't coming. */
@@ -116,7 +118,25 @@ export function createHandoffRunner(deps) {
     writing = writing.then(async () => {
       try {
         const all = await readAll();
-        all[id] = { ...all[id], ...patch, updatedAt: deps.now() };
+        const before = all[id] || {};
+        const next = { ...before, ...patch, updatedAt: deps.now() };
+        if (patch.stage && patch.stage !== before.stage) {
+          // The run's trace: each stage it reached, when, and why it stopped — what Hubble shows when a run fails, and
+          // the same lines in this worker's log, under the handoff's id (the id Hubble Desktop logs too).
+          const entry = { at: deps.now(), stage: patch.stage, ...(patch.error ? { error: patch.error } : {}) };
+          next.trace = [...(Array.isArray(before.trace) ? before.trace : []), entry].slice(-HANDOFF_TRACE_KEPT);
+          if (patch.stage === "failed") next.failedStage = patch.failedStage || (before.stage && before.stage !== "failed" ? before.stage : "starting");
+          else next.failedStage = undefined;
+          deps.log("ai-handoff-stage", {
+            handoffId: id,
+            provider: next.provider,
+            stage: patch.stage,
+            ...(patch.stage === "failed" ? { failedStage: next.failedStage } : {}),
+            ...(patch.error ? { error: patch.error } : {}),
+            ...(patch.detail ? { detail: String(patch.detail).slice(0, 200) } : {}),
+          });
+        }
+        all[id] = next;
         const kept = Object.entries(all)
           .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0))
           .slice(0, HANDOFFS_KEPT);
@@ -142,7 +162,9 @@ export function createHandoffRunner(deps) {
       stage: entry.stage,
       submitted: entry.submitted === true,
       ...(entry.error ? { error: entry.error } : {}),
+      ...(entry.stage === "failed" && entry.failedStage ? { failedStage: entry.failedStage } : {}),
       ...(entry.detail ? { detail: entry.detail } : {}),
+      ...(Array.isArray(entry.trace) && entry.trace.length > 0 ? { trace: entry.trace } : {}),
       ...(entry.chatUrl ? { chatUrl: entry.chatUrl } : {}),
       ...(entry.chatTitle ? { chatTitle: entry.chatTitle } : {}),
       ...(Number.isInteger(entry.progressChars) ? { progressChars: entry.progressChars } : {}),
@@ -278,7 +300,7 @@ export function createHandoffRunner(deps) {
               chatTitle: typeof raw?.title === "string" ? raw.title.slice(0, 300) : undefined,
               reply: { text, partial: read.partial === true, truncated: raw?.truncated === true || reply.length > HANDOFF_REPLY_CHARS },
             });
-            deps.log("ai-handoff-reply", { provider, chars: text.length, partial: read.partial === true });
+            deps.log("ai-handoff-reply", { handoffId: id, provider, chars: text.length, partial: read.partial === true });
             return undefined;
           }
           await save(id, { stage: "reading", progressChars: reply.length });
@@ -302,8 +324,9 @@ export function createHandoffRunner(deps) {
       try {
         await work();
       } catch (err) {
-        deps.log("ai-handoff-error", { detail: String((err && err.message) || err).slice(0, 200) });
-        await save(id, { stage: "failed", error: "failed" });
+        const detail = String((err && err.message) || err).slice(0, 200);
+        deps.log("ai-handoff-error", { handoffId: id, detail });
+        await save(id, { stage: "failed", error: "failed", detail: `Hubble for Chrome: ${detail}`.slice(0, 200) });
       } finally {
         stop();
         active.delete(id);
@@ -325,7 +348,9 @@ export function createHandoffRunner(deps) {
     const tabId = Number.isInteger(result?.tabId) ? result.tabId : undefined;
     if (!result?.ok) {
       const error = TRANSFER_ERRORS.has(result?.error) ? result.error : result?.error === "already-running" ? "failed" : "not-submitted";
-      return save(id, { stage: "failed", error, tabId, prompt: undefined });
+      // The transfer's own reason goes along when it isn't one Hubble names (a page step's error, an attach problem).
+      const detail = typeof result?.detail === "string" ? result.detail : error !== result?.error && typeof result?.error === "string" ? `transfer: ${result.error}` : undefined;
+      return save(id, { stage: "failed", error, tabId, prompt: undefined, ...(detail ? { detail: detail.slice(0, 200) } : {}) });
     }
     if (result.state !== "submitted") {
       // Typed, but the app's send button didn't take it: the prompt waits in the box, and a retry presses send again.
@@ -382,7 +407,7 @@ export function createHandoffRunner(deps) {
       await save(id, { provider, stage: "starting", submitted: false, error: undefined, detail: undefined, startedAt: deps.now(), prompt: text });
       void own(id, () => run(id, provider, text));
     }
-    deps.log("ai-handoff-start", { provider, resumed: Boolean(known) });
+    deps.log("ai-handoff-start", { handoffId: id, provider, resumed: Boolean(known), chars: String(text || "").length });
     return view(id, await record(id));
   }
 

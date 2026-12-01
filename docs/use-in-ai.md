@@ -105,12 +105,22 @@ because every app tried requires a sign-in to upload.
   hello): *Copy & open <app>* — the all-text message on the clipboard, the app
   in a new tab, and buttons to save uploaded files' originals to attach by
   hand.
-- **Hubble Desktop, from a project's items**: the same copy-and-open, in the
-  default browser.
-- **Hubble Desktop, from a saved conversation**: an AI Extension (below) —
-  Hubble for Chrome opens the app, sends, waits for the reply and brings it
-  back, over the paired link's commands (which did not exist when the
-  copy-and-open was decided).
+- **Hubble Desktop, Hubble for Chrome paired, a saved conversation among the
+  chosen items** — from any Use in AI (Home, AI, Library, Graph, a
+  conversation's page): an AI Extension (below). **Send to <app>** hands the
+  dialog's exact message to Hubble for Chrome, which opens the app, sends it
+  once, waits for the reply and brings it back; the reply is kept under the
+  first chosen saved conversation, and the dialog says which before it is
+  sent.
+- **Hubble Desktop otherwise** (no Hubble for Chrome paired, or nothing chosen
+  that is a saved conversation to keep the reply under): copy-and-open in the
+  default browser — and the dialog says which of the two is missing.
+
+Until 2026-12-01 only a conversation's own page had the automatic handoff;
+every other Use in AI in Hubble Desktop (the AI view's "Use … in ChatGPT", a
+project's, the Library's, the Graph's) still only copied and opened the app,
+saying "Hubble Desktop can't type into your browser". That was the reason Use
+in AI "didn't run" from those places.
 
 ## Testing
 
@@ -183,6 +193,32 @@ extension → Completed, or Failed / Interrupted with the reason in words.
   before the end, no reply, a reply still unfinished after 20 minutes, the
   tab closed or moved to another chat, the reply unreadable, the device
   refusing to save it.
+
+### Diagnostics: one id through Hubble, the link and Chrome
+
+The extension's id (`aix_…`) is the handoff's id everywhere:
+
+- **Hubble Desktop** logs `[Hubble] ai-extension-<event> { id, … }` (created,
+  stage, start, received, chrome, poll-failed, failed, completed) in the
+  webview console.
+- **The link** (debug builds) logs `[hubble-import] command-queued /
+  command-finished … handoffId=aix_… error=…`.
+- **Hubble for Chrome** logs `[Hubble] ai-handoff-stage { handoffId, stage,
+  failedStage?, error?, detail? }` in its service worker, and keeps the run's
+  trace (each stage with its time) with the run.
+
+Every record keeps a **trace** of both sides' steps and, when it fails,
+**failedAt** — the side and step it stopped in (`hubble:connecting`: Chrome
+never collected the request; `chrome:waiting-for-permission`: the
+permission window; `chrome:inserting`, `chrome:waiting-for-reply`, …) with a
+detail from that step (the link's own reason, the page step's error). The
+extension's page and the Use in AI dialog show it ("Stopped at: …"), with the
+id, and **Diagnostics → Copy diagnostics** puts the whole trace on the
+clipboard — ids, stage names and reason codes only, never prompt or reply
+text. While a run is going, the status line shows Chrome's own step — above
+all "Chrome is asking you to let Hubble for Chrome use <app> — switch to
+Chrome and choose Allow", which used to read only "Connecting to <app>"
+while Chrome's permission window waited (behind Hubble) for two minutes.
 
 ### Knowledge
 

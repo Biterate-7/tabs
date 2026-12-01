@@ -107,6 +107,18 @@ export type AiExtensionFocus = {
   factId?: string;
 };
 
+/**
+ * One step of a run, on one side of the handoff: `hubble` (Hubble Desktop's runner,
+ * lib/ai-extensions/orchestrator) or `chrome` (Hubble for Chrome, extension/src/ai-handoff.js).
+ * Stage names only, and reason codes — never prompt or page text.
+ */
+export type AiExtensionTraceEntry = {
+  at: number;
+  side: "hubble" | "chrome";
+  stage: string;
+  error?: string;
+};
+
 export type AiExtension = {
   /** `aix_` + 24 hex: also the handoff's id in Hubble for Chrome, so a retry is the same run, never a second one. */
   id: string;
@@ -122,6 +134,13 @@ export type AiExtension = {
   error?: AiExtensionError;
   /** A few words more about the error (the app's send button, an HTTP-ish reason) — never page text. */
   detail?: string;
+  /**
+   * Where it failed: the step it was in when it stopped — Hubble's own (`hubble:connecting`, `hubble:saving`) or
+   * Chrome's (`chrome:inserting`, `chrome:waiting-for-reply`). Only on a failed or interrupted extension.
+   */
+  failedAt?: string;
+  /** The run's steps on both sides, in order, for the person (and anyone they show it to) to see where it went. */
+  trace?: AiExtensionTraceEntry[];
   /** Hubble for Chrome said the prompt was sent: a retry then only reads the reply, never sends again. */
   submitted?: boolean;
   createdAt: number;
@@ -149,6 +168,8 @@ export const AI_EXTENSION_LIMITS = {
   focusText: 1_200,
   sources: 20,
   detail: 200,
+  /** Trace entries kept per extension (both sides together). */
+  trace: 60,
   chatTitle: 300,
   /** The reply Hubble keeps (the content store's turn bound). */
   responseChars: 100_000,

@@ -78,6 +78,7 @@ export function ConversationsView({
   onOpenSettings,
   onSaveFromAi,
   onOpenSidebar,
+  initialOpen,
 }: {
   workspaces: readonly Workspace[]
   now: number
@@ -88,10 +89,12 @@ export function ConversationsView({
   onOpenSettings?: () => void
   onSaveFromAi?: () => void
   onOpenSidebar?: () => void
+  /** Open on this conversation (and AI Extension of it) — from Use in AI, once a reply was kept there. */
+  initialOpen?: { recordId: string; extension?: string }
 }) {
   const intelligence = useConversationIntelligence(workspaces, now)
   const { index, records, settings, updateSettings, progress, semanticStatus } = intelligence
-  const [selection, setSelection] = useState<Selection>()
+  const [selection, setSelection] = useState<Selection>(() => (initialOpen ? { kind: "record", id: initialOpen.recordId, ...(initialOpen.extension ? { extension: initialOpen.extension } : {}) } : undefined))
   const [question, setQuestion] = useState("")
   const [answer, setAnswer] = useState<QueryAnswer | undefined>()
   const [filter, setFilter] = useState("")
