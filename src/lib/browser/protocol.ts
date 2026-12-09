@@ -106,7 +106,16 @@ export type BrowserActionName =
    * Extension. Hubble for Chrome 0.14+; an older one refuses the action ("update").
    */
   | "start_ai_handoff"
-  | "get_ai_handoff";
+  | "get_ai_handoff"
+  /**
+   * Continue in <AI app> from Hubble Desktop (src/lib/context-transfer/wire.ts):
+   * a project's context carried into a new chat, sent and confirmed there, and
+   * stopped before sending when the person cancels. Hubble for Chrome 0.15+;
+   * an older one refuses the action ("update").
+   */
+  | "start_context_transfer"
+  | "get_context_transfer"
+  | "cancel_context_transfer";
 
 export type BrowserCommand<Args = unknown> = {
   id: string;

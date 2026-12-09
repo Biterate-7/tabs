@@ -59,6 +59,9 @@ describe("validateBrowserCommand", () => {
         "request_youtube_access",
         "start_ai_handoff",
         "get_ai_handoff",
+        "start_context_transfer",
+        "get_context_transfer",
+        "cancel_context_transfer",
       ].sort()
     );
   });
@@ -79,7 +82,7 @@ describe("validateBrowserCommand", () => {
       }
       expect(validateBrowserCommand("get_ai_handoff", { handoffId: ID })).toEqual({ ok: true, args: { handoffId: ID } });
       expect(validateBrowserCommand("get_ai_handoff", { handoffId: "../x" }).ok).toBe(false);
-      expect(HANDOFF_ACTIONS).toEqual(["start_ai_handoff", "get_ai_handoff"]);
+      expect(HANDOFF_ACTIONS).toEqual(["start_ai_handoff", "get_ai_handoff", "start_context_transfer", "get_context_transfer", "cancel_context_transfer"]);
     });
   });
 

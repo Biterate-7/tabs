@@ -48,6 +48,8 @@
  *           "composer-has-draft" | "no-composer" | "not-inserted" }
  *   submit  { probe, waitMs, confirmMs } → { ok: true } | { ok: false, reason:
  *           "not-ours" | "no-send-button" | "send-disabled" | "not-submitted" }
+ *   clear   { text, waitMs } → { ok: true, cleared } — empties the box only
+ *           when it holds exactly `text` (a cancelled transfer's own words)
  *   signals { prompt, fresh? } →{ ok: true, responding, notice?, stopped? } while
  *           Hubble waits for a reply (ai-handoff.js): the Stop button, and the
  *           app's own "provider-error" | "rate-limited" | "sign-in-required"
@@ -407,6 +409,47 @@ export async function hubbleTransferStep(step, args, doc, href) {
         if (!now || !normalize(textOf(now)).includes(probe)) return { ok: true };
         if (Date.now() >= sentBy) return { ok: false, reason: "not-submitted" };
         await sleep(200);
+      }
+    }
+
+    if (step === "clear") {
+      // A transfer cancelled after its text was typed and before it was sent: the box is emptied, but only when it
+      // holds exactly Hubble's text — a single extra character means the person has typed in it, and it is left alone.
+      const box = findComposer();
+      if (!box) return { ok: true, cleared: false };
+      const current = normalize(textOf(box));
+      if (!current) return { ok: true, cleared: false };
+      if (current !== normalize(input.text)) return { ok: true, cleared: false, reason: "not-ours" };
+      try {
+        box.focus();
+      } catch {
+        // Clearing below decides.
+      }
+      if (isField(box)) {
+        const proto = box.tagName === "TEXTAREA" ? view.HTMLTextAreaElement.prototype : view.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        if (setter) setter.call(box, "");
+        else box.value = "";
+        box.dispatchEvent(new view.Event("input", { bubbles: true }));
+      } else {
+        try {
+          const selection = view.getSelection && view.getSelection();
+          if (selection && page.createRange) {
+            const range = page.createRange();
+            range.selectNodeContents(box);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          if (typeof page.execCommand === "function") page.execCommand("delete", false);
+        } catch {
+          // Read back below.
+        }
+      }
+      const deadline = deadlineOf(input.waitMs, 2000);
+      for (;;) {
+        if (!normalize(textOf(box))) return { ok: true, cleared: true };
+        if (Date.now() >= deadline) return { ok: false, reason: "not-cleared" };
+        await sleep(100);
       }
     }
 

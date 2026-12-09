@@ -128,8 +128,10 @@ pub const LINK_NUDGE_EVENT: &str = "hubble-link:nudge";
 /// YouTube's own page (extension/src/youtube-transcript.js) and ask the person
 /// to let the extension do that. The handoff pair carries a prompt into an AI
 /// app for Use in AI and asks where it is (extension/src/ai-handoff.js): the
-/// reply comes back in the second one's answer.
-pub const LINK_COMMAND_ACTIONS: [&str; 17] = [
+/// reply comes back in the second one's answer. The context-transfer trio carries
+/// a project's context into a new chat, sends it, and can stop it before it is
+/// sent (extension/src/context-transfer.js) — "Continue in <AI app>".
+pub const LINK_COMMAND_ACTIONS: [&str; 20] = [
     "list_browser_tabs",
     "list_browser_windows",
     "get_history",
@@ -147,6 +149,9 @@ pub const LINK_COMMAND_ACTIONS: [&str; 17] = [
     "request_youtube_access",
     "start_ai_handoff",
     "get_ai_handoff",
+    "start_context_transfer",
+    "get_context_transfer",
+    "cancel_context_transfer",
 ];
 /// The longest a command may wait for the extension (a History Dump scan, a permission prompt).
 pub const MAX_COMMAND_TTL: Duration = Duration::from_secs(120);
@@ -155,11 +160,11 @@ pub const AWAKE_WINDOW: Duration = Duration::from_secs(4);
 const MAX_WAITING_COMMANDS: usize = 16;
 /// Arguments are small (a history range, a list of addresses to open, a settings patch).
 const MAX_COMMAND_ARGS_BYTES: usize = 64 * 1024;
-/// Except a handoff's prompt: up to 200,000 characters (the extension's bound), which is more bytes than characters.
+/// Except a handoff's or a context transfer's prompt: up to 200,000 characters (the extension's bound), which is more bytes than characters.
 const MAX_HANDOFF_ARGS_BYTES: usize = 1024 * 1024;
 
 fn max_args_bytes(action: &str) -> usize {
-    if action == "start_ai_handoff" {
+    if action == "start_ai_handoff" || action == "start_context_transfer" {
         MAX_HANDOFF_ARGS_BYTES
     } else {
         MAX_COMMAND_ARGS_BYTES
@@ -988,6 +993,13 @@ mod tests {
         let (handoff, _answer) = link.queue_command("start_ai_handoff", json!({ "handoffId": "aix_0123456789abcdef01234567", "provider": "claude", "text": prompt }), ttl, now).unwrap();
         assert_eq!(link.queue_command("start_ai_handoff", json!({ "text": "x".repeat(MAX_HANDOFF_ARGS_BYTES) }), ttl, now).err().as_deref(), Some("invalid"));
         assert_eq!(link.queue_command("get_ai_handoff", json!({ "text": "x".repeat(MAX_COMMAND_ARGS_BYTES) }), ttl, now).err().as_deref(), Some("invalid"));
+        // Continue in <AI app>: the same room for the prompt; its status and cancel stay small.
+        let (transfer, _answer) = link.queue_command("start_context_transfer", json!({ "transferId": "ctx_0123456789abcdef01234567", "provider": "gemini", "text": "é".repeat(200_000) }), ttl, now).unwrap();
+        link.abandon_command(&transfer);
+        assert_eq!(link.queue_command("start_context_transfer", json!({ "text": "x".repeat(MAX_HANDOFF_ARGS_BYTES) }), ttl, now).err().as_deref(), Some("invalid"));
+        assert_eq!(link.queue_command("cancel_context_transfer", json!({ "text": "x".repeat(MAX_COMMAND_ARGS_BYTES) }), ttl, now).err().as_deref(), Some("invalid"));
+        let (status, _answer) = link.queue_command("get_context_transfer", json!({ "transferId": "ctx_0123456789abcdef01234567" }), ttl, now).unwrap();
+        link.abandon_command(&status);
         link.abandon_command(&handoff);
         for _ in 1..MAX_WAITING_COMMANDS {
             link.queue_command("list_browser_windows", json!({}), ttl, now).unwrap();

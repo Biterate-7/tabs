@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input"
 import { Kbd } from "@/components/ui/kbd"
 import { Textarea } from "@/components/ui/textarea"
 import { ResourceCard } from "./resource-card"
+import { ContinueInAiButton, ContinueInAiStatus, useProjectTransfer } from "./continue-in-ai"
 import { ProjectActivity } from "./project-activity"
 import { AddMenu } from "./add-menu"
 import { AddSourceDialog } from "./add-source-dialog"
@@ -120,7 +121,7 @@ export type ProjectHomeProps = {
 /**
  * A project's Knowledge Centre.
  *
- *     History IA                            [+ Add ▾]  [Use in AI chat]
+ *     History IA          [+ Add ▾]  [Use in AI chat]  [Continue in Gemini]
  *     The causes and consequences of WW1
  *
  *     [All 12] [AI conversations 4] [Sources 6] [Notes 2]  [Select] [Search…]
@@ -232,6 +233,9 @@ export function ProjectHome(props: ProjectHomeProps) {
   const detailNote: ProjectNote | null = openNote ? (noteById.get(openNote.noteId) ?? null) : null
 
   const reuse = (refs: readonly KnowledgeItemRef[]) => memory?.reuse({ workspaceId: workspace.id, refs })
+  // Continue in Gemini: the whole project carried into a new chat by Hubble for Chrome (./continue-in-ai).
+  const transfer = useProjectTransfer(workspace)
+  const canContinue = Boolean(memory) && (items.length > 0 || Boolean(workspace.brief?.description || workspace.brief?.focus))
   const fileActions = {
     onOpen: (note: ProjectNote) => setOpenNote({ noteId: note.id }),
     ...(memory ? { onUseInAi: (note: ProjectNote) => reuse([{ kind: "note", noteId: note.id }]) } : {}),
@@ -364,8 +368,11 @@ export function ProjectHome(props: ProjectHomeProps) {
               <MessageSquareShare /> {chosen.length > 0 ? `Use ${chosen.length} in AI` : "Use in AI"}
             </Button>
           )}
+          {canContinue && <ContinueInAiButton busy={transfer.busy} onStart={transfer.start} />}
         </div>
       </div>
+
+      <ContinueInAiStatus run={transfer.run} />
 
       {/* Where to pick up: the latest item, the session saved for this project, and what it connects to. */}
       {items.length > 0 && (

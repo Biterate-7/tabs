@@ -104,7 +104,7 @@ describe("choosing the tab", () => {
     expect(state.created).toEqual([{ url: "https://chatgpt.com/", active: true, windowId: 10, index: 1 }]);
     expect(steps()).toEqual(["probe", "insert"]);
     expect(result).toEqual({ opId: "op_0123456789abcdef", ok: true, state: "ready-for-review", attached: [], notAttached: [], usedFallback: false, reusedTab: false, tabId: 100 });
-    expect(state.reports).toEqual(["opening-provider", "waiting-for-provider", "inserting"]);
+    expect(state.reports).toEqual(["opening-provider", "waiting-for-provider", "locating-input", "inserting"]);
   });
 
   it("reuses a tab already on a new chat — in Hubble's window first — instead of opening another", async () => {
