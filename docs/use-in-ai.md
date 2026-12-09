@@ -252,3 +252,97 @@ person pressing Stop (most apps leave no mark: the press itself is noticed),
 the tab closed mid-reply then Try again (read again, not sent again, whole
 reply kept), and Hubble closed mid-reply then reopened (picked up, completed,
 sent once). Nothing was tried in a signed-in account.
+
+## Continue in Gemini: a whole project carried into a new chat
+
+On a project's page, **Continue in Gemini** writes the project up as a
+context-transfer prompt, and Hubble for Chrome opens Gemini, types it, sends
+it, and confirms it in Gemini's conversation. The person lands in Gemini with
+the project's context already sent. Nothing is copied or pasted by hand.
+
+```
+Hubble (project page)                          link / page bridge      Hubble for Chrome                       Gemini tab
+─────────────────────                          ──────────────────      ─────────────────                       ──────────
+ContinueInAiButton → contextTransferRunner (one per app)
+  collecting-context  project text (content store) + this project's analysis
+                      (shared intelligence processor; waits ≤20 s for its own pending conversations)
+  generating-prompt   buildContextTransferPrompt  (lib/context-transfer/prompt.ts)
+  connecting          start_context_transfer {transferId, provider, text} ──► context-transfer.js start
+                                                                               transfers.run (opId transferId-attempt)
+                                                                                 opening-provider → waiting-for-provider
+                                                                                 → locating-input → inserting-context
+                                                                                 → sending-message (send pressed, box emptied)
+                                                                               verify: read the conversation until the
+                                                                                 prompt is a user turn ─────────────────► .query-text
+  get_context_transfer (every 1 s) ◄── stage, submitted, verified, chat address, trace
+  completed           only when Chrome saw the message in the conversation
+```
+
+| Piece | Where |
+|---|---|
+| The prompt (instruction first, word for word; sections 1–11; the person's own decisions, tasks and questions only; within the app's message bound) | `src/lib/context-transfer/prompt.ts` |
+| Collecting (content store, this project's analysis, the bounded wait) | `src/lib/context-transfer/collect.ts` |
+| The run: stages, cancel, Try again as the same run, quiet timeout | `src/lib/context-transfer/runner.ts`, `src/hooks/use-context-transfer.ts` |
+| The wire, re-reading every answer ("completed" without `verified` becomes `send-not-verified`) | `src/lib/context-transfer/wire.ts` |
+| Words for every stage and reason | `src/lib/context-transfer/words.ts` |
+| UI: header button + one status strip (steps, Cancel, Try again / Check again, Show in Chrome, Diagnostics) | `src/components/project/continue-in-ai.tsx` in `project-home.tsx` |
+| Chrome's half: orchestration, verification, recovery | `extension/src/context-transfer.js`; the `clear` page step in `ai-transfer-page.js`; validators in `browser-commands.js` |
+| The link | `LINK_COMMAND_ACTIONS` in `src-tauri/src/extension_link.rs` (`start_context_transfer` may carry up to 1 MB) |
+
+**Never sent twice.** Each run has one id, used by Hubble, the link and
+Chrome. Try again is that same run:
+- A message that was sent is only checked again.
+- Text that was typed but not sent gets its send pressed.
+- Text is typed afresh only when nothing was typed.
+- A run cut off mid-send is re-checked, and send is pressed only if Hubble's own text is still in a new chat's box.
+
+Cancel stops the run before sending. It answers Chrome's permission window
+"no" and closes it, and takes typed text back out of the box. Once send was
+pressed, Cancel is refused ("already sent").
+
+**Failures say where they stopped**, as `hubble:<stage>` or `chrome:<stage>`
+plus a reason code. The codes are:
+- `extension-unavailable`, `extension-outdated`
+- `permission-denied`, `sign-in-required`, `provider-check`, `provider-not-loaded`
+- `no-composer`, `not-inserted`, `composer-has-draft`, `not-submitted`
+- `send-not-verified`, `tab-closed`, `navigated-away`, `interrupted`
+
+Logs carry ids and codes, never prompt text. Look for `[Hubble] context-transfer-*` in the app console and the extension's service worker.
+
+**Adding an app:** the automation is per adapter (`ai-transfer-page.js` /
+`ai-pages.js`). Add the provider to `CONTEXT_PROVIDERS` in
+`browser-commands.js` and to `CONTEXT_TRANSFER_PROVIDERS` in `collect.ts`
+once its whole path has been checked live: insert, send, and the sent message
+read back from its conversation.
+
+Needs Hubble for Chrome 0.15. An older one refuses the action, and Hubble
+says it needs updating.
+
+### Tested (2026-12-08)
+
+- Unit tests:
+  - `src/lib/context-transfer/context-transfer.test.ts`: prompt, wire, runner, collecting, what Try again offers
+  - `extension/src/context-transfer.test.js`
+  - the `clear` step in `ai-transfer-page.test.js`
+  - `cargo test --lib extension_link` and `import_bridge`
+- Live, signed out, headless system Chrome. The real extension (Gemini
+  access pre-granted in the copy's manifest) ran against Hubble on the dev
+  server (`hubble-app-dev`, page bridge) and real Gemini. The click was a real
+  click on **Continue in Gemini** in a seeded project.
+
+| Path | Result |
+|---|---|
+| Send | completed in ~10 s: one user turn in Gemini holding the whole 5,009-character prompt, sections 1–11, the person's decision and task. Gemini replied by picking up the outstanding task. Show in Chrome afterwards: still one message |
+| Clicked as the project opened | waited ~2 s for the conversation's analysis; decision and task carried |
+| Cancel while Gemini loads, then Try again | cancelled, Gemini's box empty, no message; Try again sent exactly one |
+| No permission granted, Cancel during Chrome's permission window | cancelled, the window closed, nothing sent |
+| Gemini tab closed right after send | `tab-closed` (sent). Check again is not offered: there is no tab and no chat address to look at, and it never re-sends |
+| No extension | `extension-unavailable` after the 20 s start timeout, stopped at "Opening Gemini" |
+
+Not done live:
+- The Hubble Desktop app over the paired link. A freshly built
+  `Hubble.exe` can't be run on this machine. That path is the same runner
+  with `desktopExtensionLink.command`, and the Rust link tests cover it.
+- A signed-in Gemini account.
+- Cancel landing in the half-second between typing and sending: the `clear`
+  step is unit-tested only.

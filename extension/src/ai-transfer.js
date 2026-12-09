@@ -251,8 +251,17 @@ export function createTransferRunner(deps) {
     return { tab: now };
   }
 
-  async function run(request, { senderTab, report }) {
+  async function run(request, { senderTab, report, shouldStop }) {
     const { opId, provider, mode } = request;
+    // The caller's cancel (a context transfer the person stopped): looked at between steps, never in the middle of one —
+    // and never once send has been pressed, since a sent message can't be taken back.
+    const stopped = () => {
+      try {
+        return typeof shouldStop === "function" && shouldStop() === true;
+      } catch {
+        return false;
+      }
+    };
     const config = TRANSFER_PROVIDERS[provider];
     const fail = (error, extra = {}) => ({ opId, ok: false, error, ...extra });
     const say = (state) => {
@@ -289,8 +298,10 @@ export function createTransferRunner(deps) {
       if (!(await deps.hasPermission(config.origins))) {
         say("waiting-for-permission");
         const answer = await deps.requestPermission(provider, config.origins, opId);
+        if (stopped()) return await finish(fail("cancelled"));
         if (answer !== "granted") return await finish(fail(answer === "timeout" ? "permission-timeout" : "permission-denied"));
       }
+      if (stopped()) return await finish(fail("cancelled"));
 
       say("opening-provider");
       const tried = new Set();
@@ -314,6 +325,8 @@ export function createTransferRunner(deps) {
         const ready = await loaded(provider, tab);
         if (ready.error) return await finish(fail(ready.error));
         tab = ready.tab;
+        if (stopped()) return await finish(fail("cancelled"));
+        say("locating-input");
         probe = await step(tab.id, "probe", { probe: probeOf(request.text), waitMs: TRANSFER_TIMING.composerMs });
         if (!probe.ok && (probe.reason === "page-error" || probe.reason === "no-composer" || probe.reason === "unsupported")) {
           // The app may have moved on after loading — to its sign-in page (Claude does, signed out), which ends the
@@ -349,6 +362,7 @@ export function createTransferRunner(deps) {
         }
         if (!check.ok) return await finish(fail(["tab-closed", "permission-denied", "no-composer"].includes(check.reason) ? check.reason : "not-inserted"));
       } else {
+        if (stopped()) return await finish(fail("cancelled"));
         if (request.files.length > 0) {
           say("attaching");
           const answer = await step(tab.id, "attach", { files: request.files, waitMs: TRANSFER_TIMING.attachMs });
@@ -382,6 +396,11 @@ export function createTransferRunner(deps) {
       }
 
       const base = { opId, ok: true, attached, notAttached, usedFallback, reusedTab };
+      if (stopped()) {
+        // Typed, not sent: Hubble's own text is taken back out of the box (only when it is exactly Hubble's).
+        const cleared = await step(tab.id, "clear", { text, waitMs: 2000 });
+        return await finish(fail("cancelled", { cleared: cleared.ok === true && cleared.cleared === true }));
+      }
       // Sent only when the person chose it for this transfer, and only Hubble's own message.
       if (mode === "send" && config.submit) {
         say("submitting");

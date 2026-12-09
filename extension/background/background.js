@@ -44,6 +44,7 @@ import { aiProviderOf, checkPageRead, conversationIdentityOf, insertIntoComposer
 import { createTransferRunner, readTransferRequest, MSG_AI_PERMISSION_ANSWER, MSG_AI_TRANSFER, MSG_AI_TRANSFER_PROGRESS, TRANSFER_PROVIDERS, TRANSFER_TIMING } from "../src/ai-transfer.js";
 import { hubbleTransferStep } from "../src/ai-transfer-page.js";
 import { createHandoffRunner } from "../src/ai-handoff.js";
+import { createContextTransferRunner } from "../src/context-transfer.js";
 import { DESKTOP_LAUNCH_URL, buildDesktopPayload, findDesktop } from "../src/desktop.js";
 import { createDesktopAdd, createDesktopSave } from "../src/desktop-add.js";
 import { buildSessionCapture } from "../src/sessions.js";
@@ -1572,7 +1573,11 @@ async function requestProviderPermission(provider, origins, opId, purpose = "tra
       if (Number.isInteger(windowId)) chrome.windows.remove(windowId).catch(() => {});
       void finish("timeout");
     }, TRANSFER_TIMING.permissionMs);
-    permissionWaits.set(opId, (granted) => void finish(granted ? "granted" : "denied"));
+    // `close`: the run was cancelled from Hubble — the window it opened goes too.
+    permissionWaits.set(opId, (granted, { close = false } = {}) => {
+      if (close && Number.isInteger(windowId)) chrome.windows.remove(windowId).catch(() => {});
+      void finish(granted ? "granted" : "denied");
+    });
     chrome.permissions.onAdded?.addListener(onAdded);
     chrome.windows.onRemoved?.addListener(onRemoved);
   });
@@ -1650,9 +1655,50 @@ const handoffs = createHandoffRunner({
   keepAlive: keepWorkerAlive,
 });
 
+// ---- Continue in <AI app> from Hubble Desktop (src/context-transfer.js) ------
+//
+// A project's context-transfer prompt carried into a new chat, sent, and
+// confirmed in the conversation; the person carries on there. Cancel stops it
+// before sending; a sent one is never sent again.
+
+const contextTransfers = createContextTransferRunner({
+  transfers,
+  step: async (tabId, name, args) => {
+    const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: hubbleTransferStep, args: [name, args] });
+    return injection?.result;
+  },
+  read: async (tabId, waitMs) => {
+    const [injection] = await chrome.scripting.executeScript({ target: { tabId }, func: readConversationFromPage, args: [null, null, waitMs, 0] });
+    return injection?.result;
+  },
+  tabs: {
+    get: (tabId) => chrome.tabs.get(tabId),
+    query: (query) => chrome.tabs.query(query),
+    create: (props) => chrome.tabs.create(props),
+    update: (tabId, props) => chrome.tabs.update(tabId, props),
+  },
+  windows: { update: (windowId, props) => chrome.windows.update(windowId, props) },
+  waitForTab: waitForTabComplete,
+  // The transfer runner asks for permission under its opId, `<transferId>-<attempt>`.
+  cancelPermission: (transferId) => {
+    for (const [opId, answer] of permissionWaits) if (opId === transferId || opId.startsWith(`${transferId}-`)) answer(false, { close: true });
+  },
+  store: {
+    get: async (key) => (await chrome.storage.session.get(key))?.[key],
+    set: (key, value) => chrome.storage.session.set({ [key]: value }),
+  },
+  now: () => Date.now(),
+  sleep,
+  log,
+  keepAlive: keepWorkerAlive,
+});
+
 const HANDOFF_HANDLERS = {
   start_ai_handoff: (args) => handoffs.start(args),
   get_ai_handoff: (args) => handoffs.status(args),
+  start_context_transfer: (args) => contextTransfers.start(args),
+  get_context_transfer: (args) => contextTransfers.status(args),
+  cancel_context_transfer: (args) => contextTransfers.cancel(args),
 };
 
 /** Whether a message came from Hubble's own page (its top frame), the only place a transfer may start. */
@@ -1688,6 +1734,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   const hubbleTabId = sender.tab.id;
   const report = (state) => {
+    // "locating-input" is the context transfer's finer step; Use in AI's page protocol keeps its own states.
+    if (state === "locating-input") return;
     chrome.tabs.sendMessage(hubbleTabId, { type: MSG_AI_TRANSFER_PROGRESS, payload: { opId: read.request.opId, state } }).catch(() => {});
   };
   transfers

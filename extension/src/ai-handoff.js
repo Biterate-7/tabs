@@ -342,7 +342,8 @@ export function createHandoffRunner(deps) {
       { opId: id, provider, mode: "send", text, files: [] },
       {
         senderTab: undefined,
-        report: (state) => void save(id, { stage: ["waiting-for-permission", "opening-provider", "waiting-for-provider", "attaching", "inserting", "submitting"].includes(state) ? state : "starting" }),
+        // Finding the message box is part of waiting for the app here: Hubble Desktops before the context transfer know no "locating-input".
+        report: (state) => void save(id, { stage: state === "locating-input" ? "waiting-for-provider" : ["waiting-for-permission", "opening-provider", "waiting-for-provider", "attaching", "inserting", "submitting"].includes(state) ? state : "starting" }),
       }
     );
     const tabId = Number.isInteger(result?.tabId) ? result.tabId : undefined;

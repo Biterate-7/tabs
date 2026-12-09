@@ -171,11 +171,12 @@ export function transportErrorOf(error: string): AiExtensionError {
  * What exactly the link said, for the record's detail: the step it stopped
  * at, in words a person can act on. Never "something went wrong" alone.
  */
-export function transportDetailOf(error: string, action: (typeof HANDOFF_ACTIONS)[keyof typeof HANDOFF_ACTIONS]): string {
-  const what = action === HANDOFF_ACTIONS.start ? "Hubble's request to start" : "Hubble's question about the run";
+export function transportDetailOf(error: string, action: string): string {
+  // A start (a handoff's or a context transfer's) is a request; anything else asks about a run already going.
+  const what = action.startsWith("start_") ? "Hubble's request to start" : action.startsWith("cancel_") ? "Hubble's request to stop" : "Hubble's question about the run";
   if (/^desktop-unreachable$|not-paired/i.test(error)) return "Hubble for Chrome isn't connected to Hubble Desktop (Settings → Hubble for Chrome)";
   if (/extension-unreachable/i.test(error)) return `${what} was never collected: Chrome didn't wake Hubble for Chrome (is Chrome open, with the extension on?)`;
-  if (/timed out|timed-out/i.test(error)) return `Hubble for Chrome took ${what.toLowerCase().replace("hubble's ", "")} but didn't answer in time`;
+  if (/timed out|timed-out/i.test(error)) return `Hubble for Chrome didn't answer ${what} in time`;
   if (/busy/i.test(error)) return "Too many requests were waiting for Chrome; try again in a moment";
   if (/invalid/i.test(error)) return `${what} was refused as malformed (the prompt may be too long)`;
   if (/unknown-action/i.test(error)) return "This Hubble Desktop doesn't know how to ask Chrome for this";

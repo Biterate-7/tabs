@@ -372,6 +372,47 @@ describe("submit", () => {
   });
 });
 
+describe("clear: a cancelled transfer takes its own text back", () => {
+  // The editing engine's delete: removes what the selection covers (here, the whole box).
+  function withDelete() {
+    const typing = document.execCommand;
+    document.execCommand = (command, ui, value) => {
+      if (command !== "delete") return typing(command, ui, value);
+      const box = window.getSelection()?.anchorNode?.closest?.("[contenteditable='true']") ?? window.getSelection()?.anchorNode;
+      if (box?.nodeType === 1) box.textContent = "";
+      return true;
+    };
+  }
+
+  it("empties a Gemini box holding exactly Hubble's text", async () => {
+    mount(GEMINI);
+    withDelete();
+    const box = document.querySelector(".ql-editor");
+    box.textContent = TEXT;
+    expect(await hubbleTransferStep("clear", { text: TEXT, waitMs: 300 }, document, "https://gemini.google.com/app")).toEqual({ ok: true, cleared: true });
+    expect(box.textContent).toBe("");
+  });
+
+  it("empties a plain box the same way", async () => {
+    mount(PERPLEXITY_TEXTAREA);
+    const box = document.querySelector("textarea");
+    box.value = TEXT;
+    expect(await hubbleTransferStep("clear", { text: TEXT, waitMs: 300 }, document, "https://www.perplexity.ai/")).toEqual({ ok: true, cleared: true });
+    expect(box.value).toBe("");
+  });
+
+  it("leaves the box alone once the person has typed in it, and says nothing was there when it is empty", async () => {
+    mount(GEMINI);
+    withDelete();
+    const box = document.querySelector(".ql-editor");
+    box.textContent = `${TEXT} and my own addition`;
+    expect(await hubbleTransferStep("clear", { text: TEXT, waitMs: 300 }, document, "https://gemini.google.com/app")).toEqual({ ok: true, cleared: false, reason: "not-ours" });
+    expect(box.textContent).toBe(`${TEXT} and my own addition`);
+    box.textContent = "";
+    expect(await hubbleTransferStep("clear", { text: TEXT, waitMs: 300 }, document, "https://gemini.google.com/app")).toEqual({ ok: true, cleared: false });
+  });
+});
+
 describe("signals: while Hubble waits for a reply", () => {
   const PROMPT_TEXT = "Our team discussed: You've reached your usage limit before. Something went wrong with billing.";
   function page(html) {

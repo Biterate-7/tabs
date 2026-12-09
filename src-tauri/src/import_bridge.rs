@@ -1237,10 +1237,11 @@ pub fn desktop_link_paired(state: tauri::State<'_, ImportBridgeState>) -> bool {
 pub async fn desktop_link_command(app: AppHandle, state: tauri::State<'_, ImportBridgeState>, action: String, args: Value, timeout_ms: u64, wake: bool) -> Result<Value, String> {
     let bridge = Arc::clone(&state.0);
     let ttl = Duration::from_millis(timeout_ms.clamp(1_000, extension_link::MAX_COMMAND_TTL.as_millis() as u64));
-    // Use in AI's handoff id (also logged by Hubble's runner and by Hubble for Chrome), so one run can be followed
+    // Use in AI's handoff id, or a context transfer's (also logged by Hubble's runner and by Hubble for Chrome), so one run can be followed
     // through all three. Only an id-shaped value is logged.
     let handoff_id = args
         .get("handoffId")
+        .or_else(|| args.get("transferId"))
         .and_then(Value::as_str)
         .filter(|id| id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         .map(str::to_owned)
@@ -1307,7 +1308,7 @@ pub async fn desktop_link_command(app: AppHandle, state: tauri::State<'_, Import
     );
     // Waking Chrome brought it to the front. For a question (not "open these in Chrome") the person is still working
     // in Hubble, so its window comes back.
-    if woke && !matches!(action.as_str(), "open_url" | "open_tabs" | "open_session" | "request_context_access" | "start_ai_handoff") {
+    if woke && !matches!(action.as_str(), "open_url" | "open_tabs" | "open_session" | "request_context_access" | "start_ai_handoff" | "start_context_transfer") {
         focus_main_window(&app);
     }
     Ok(answer)

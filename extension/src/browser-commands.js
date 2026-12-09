@@ -50,7 +50,7 @@ export const YOUTUBE_ACTIONS = Object.freeze(["read_youtube_transcript", "reques
  * app, send it, and hand the reply back. Only Hubble asks — its page, or Hubble
  * Desktop over the paired link — and the prompt is bounded like a transfer's.
  */
-export const HANDOFF_ACTIONS = Object.freeze(["start_ai_handoff", "get_ai_handoff"]);
+export const HANDOFF_ACTIONS = Object.freeze(["start_ai_handoff", "get_ai_handoff", "start_context_transfer", "get_context_transfer", "cancel_context_transfer"]);
 const HANDOFF_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const HANDOFF_TEXT_CHARS = 200000;
 
@@ -274,6 +274,24 @@ export const BROWSER_COMMAND_VALIDATORS = {
   get_ai_handoff(args) {
     if (typeof args?.handoffId !== "string" || !HANDOFF_ID.test(args.handoffId)) return fail("`handoffId` must be 8–64 letters, digits, - or _.");
     return ok({ handoffId: args.handoffId });
+  },
+
+  // Continue in <AI app> (src/context-transfer.js): a project's context carried into a new chat and sent.
+  start_context_transfer(args) {
+    if (typeof args?.transferId !== "string" || !HANDOFF_ID.test(args.transferId)) return fail("`transferId` must be 8–64 letters, digits, - or _.");
+    if (!CONTEXT_PROVIDERS.includes(args?.provider)) return fail(`\`provider\` must be one of ${CONTEXT_PROVIDERS.join(", ")}.`);
+    if (typeof args?.text !== "string" || !args.text.trim() || args.text.length > HANDOFF_TEXT_CHARS) return fail(`\`text\` must be a non-empty string of up to ${HANDOFF_TEXT_CHARS} characters.`);
+    return ok({ transferId: args.transferId, provider: args.provider, text: args.text });
+  },
+
+  get_context_transfer(args) {
+    if (typeof args?.transferId !== "string" || !HANDOFF_ID.test(args.transferId)) return fail("`transferId` must be 8–64 letters, digits, - or _.");
+    return ok({ transferId: args.transferId });
+  },
+
+  cancel_context_transfer(args) {
+    if (typeof args?.transferId !== "string" || !HANDOFF_ID.test(args.transferId)) return fail("`transferId` must be 8–64 letters, digits, - or _.");
+    return ok({ transferId: args.transferId });
   },
 
   create_browser_window(args) {
