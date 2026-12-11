@@ -2,7 +2,7 @@ import { transportDetailOf, transportErrorOf } from "@/lib/ai-extensions/handoff
 import { CONTEXT_TRANSFER_ACTIONS, readChromeTransferStatus, TRANSFER_DETAIL_CHARS, TRANSFER_TRACE_KEPT } from "./wire";
 import type { AiProviderId } from "@/lib/providers/registry";
 import type { ContextTransferPrompt } from "./prompt";
-import type { ChromeTransferStage, ChromeTransferStatus } from "./wire";
+import type { ChromeTransferReply, ChromeTransferStage, ChromeTransferStatus } from "./wire";
 
 /**
  * Runs "Continue in <AI app>" in Hubble Desktop: one project's context
@@ -14,8 +14,12 @@ import type { ChromeTransferStage, ChromeTransferStatus } from "./wire";
  *   connecting          start_context_transfer over the paired link
  *   …Chrome's stages    waiting-for-permission, opening-provider,
  *                       waiting-for-provider, locating-input,
- *                       inserting-context, sending-message, verifying-send
- *   completed           only once Chrome saw the message in the conversation
+ *                       inserting-context, sending-message, verifying-send,
+ *                       waiting-for-reply, reading-reply
+ *   saving-reply        the app's reply kept in the project (deps.keepReply —
+ *                       the app's one conversation save)
+ *   completed           only once Chrome saw the message in the conversation,
+ *                       and the reply is in the project
  *   failed / cancelled  with the stage it stopped at and the reason
  *
  * Every stage, on both sides, goes into the run's trace and the console
@@ -35,7 +39,7 @@ import type { ChromeTransferStage, ChromeTransferStatus } from "./wire";
  * Pure apart from `deps`, so tests drive it with fakes.
  */
 
-export type ContextTransferStage = "initializing" | "collecting-context" | "generating-prompt" | "connecting" | Exclude<ChromeTransferStage, "initializing">;
+export type ContextTransferStage = "initializing" | "collecting-context" | "generating-prompt" | "connecting" | "saving-reply" | Exclude<ChromeTransferStage, "initializing">;
 
 export const TERMINAL_TRANSFER_STAGES: ReadonlySet<ContextTransferStage> = new Set(["completed", "failed", "cancelled"]);
 
@@ -62,12 +66,20 @@ export type ContextTransferRun = {
   cancelRefused?: boolean;
   /** A cancelled run's typed text was taken back out of the box. */
   cleared?: boolean;
+  /** Characters of the reply so far (while the app writes it), then of the reply kept. */
+  replyChars?: number;
+  /** Where the reply was kept: the project item (a conversation) and its title. */
+  saved?: { itemId?: string; title: string; outcome: "added" | "updated" | "unchanged" | "kept" };
   attempts: number;
   startedAt: number;
   updatedAt: number;
   completedAt?: number;
   /** What was carried (counts only, for the screen). */
   summary?: ContextTransferPrompt["counts"] & { chars: number };
+  /** The whole project (Continue in <app>), or items the person chose in Use in AI. */
+  kind?: "project" | "selection";
+  /** What the person asked for with it (Use in AI), kept as their turn with the reply. */
+  request?: string;
   trace: TransferTraceEntry[];
 };
 
@@ -78,8 +90,14 @@ export type Prepare = (control: { stage: (stage: "collecting-context" | "generat
 
 export type TransferCommand = (action: string, args: Record<string, unknown>, options: { timeoutMs: number; background: boolean }) => Promise<{ ok: true; result: unknown } | { ok: false; error: string }>;
 
+/** The reply and where it came from, for the app to keep in the run's project. */
+export type TransferReply = ChromeTransferReply & { chatUrl?: string; chatTitle?: string };
+export type KeepReply = (run: ContextTransferRun, reply: TransferReply) => Promise<{ ok: true; itemId?: string; title: string; outcome: "added" | "updated" | "unchanged" | "kept" } | { ok: false; error: string; detail?: string }>;
+
 export type TransferRunnerDeps = {
   command: TransferCommand;
+  /** Keeps the app's reply in the project. Without it, a run completes once its message is seen. */
+  keepReply?: KeepReply;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   newId?: () => string;
@@ -121,7 +139,7 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
     const now = deps.now();
     let trace = before.trace;
     if (chromeTrace) trace = [...trace.filter((entry) => entry.side === "hubble"), ...chromeTrace.map((entry) => ({ ...entry, side: "chrome" as const }))].sort((a, b) => a.at - b.at);
-    if (change.stage && change.stage !== before.stage && (LOCAL_STAGES.has(change.stage) || change.stage === "connecting" || TERMINAL_TRANSFER_STAGES.has(change.stage))) {
+    if (change.stage && change.stage !== before.stage && (LOCAL_STAGES.has(change.stage) || change.stage === "connecting" || change.stage === "saving-reply" || TERMINAL_TRANSFER_STAGES.has(change.stage))) {
       trace = [...trace, { at: now, side: "hubble" as const, stage: change.stage, ...(change.error ? { error: change.error } : {}) }];
     }
     const next: ContextTransferRun = { ...before, ...change, trace: trace.slice(-TRANSFER_TRACE_KEPT * 2), updatedAt: now };
@@ -143,6 +161,8 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
     const change: Partial<ContextTransferRun> = {};
     if (status.submitted && !run.submitted) change.submitted = true;
     if (status.chatUrl && status.chatUrl !== run.chatUrl) change.chatUrl = status.chatUrl;
+    if (status.verified && !run.verified) change.verified = true;
+    if (status.progressChars !== undefined && status.progressChars !== run.replyChars) change.replyChars = status.progressChars;
     const chromeTrace = status.trace && status.trace.length !== run.trace.filter((entry) => entry.side === "chrome").length ? status.trace : undefined;
     if (status.stage === "completed") {
       patch(id, { ...change, stage: "completed", verified: true, completedAt: deps.now(), error: undefined, detail: undefined, failedAt: undefined, cancelRequested: undefined }, chromeTrace);
@@ -187,6 +207,23 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
     }
   }
 
+  /** saving-reply → completed: the reply Chrome brought back, kept in the run's project by the app. */
+  async function keep(id: string, status: ChromeTransferStatus) {
+    const run = runs.get(id);
+    if (!run || !status.reply || !deps.keepReply) return;
+    const chromeTrace = status.trace && status.trace.length !== run.trace.filter((entry) => entry.side === "chrome").length ? status.trace : undefined;
+    patch(id, { stage: "saving-reply", submitted: true, verified: true, replyChars: status.reply.text.length, ...(status.chatUrl ? { chatUrl: status.chatUrl } : {}) }, chromeTrace);
+    let kept: Awaited<ReturnType<KeepReply>>;
+    try {
+      kept = await deps.keepReply(runs.get(id)!, { ...status.reply, ...(status.chatUrl ? { chatUrl: status.chatUrl } : {}), ...(status.chatTitle ? { chatTitle: status.chatTitle } : {}) });
+    } catch (error) {
+      kept = { ok: false, error: "reply-not-saved", detail: error instanceof Error ? error.message : undefined };
+    }
+    if (!kept.ok) return fail(id, "reply-not-saved", "hubble:saving-reply", kept.detail ?? kept.error);
+    patch(id, { stage: "completed", completedAt: deps.now(), saved: { ...(kept.itemId ? { itemId: kept.itemId } : {}), title: kept.title, outcome: kept.outcome }, error: undefined, detail: undefined, failedAt: undefined, cancelRequested: undefined });
+    log("context-transfer-completed", { id, chat: Boolean(status.chatUrl ?? run.chatUrl), replyChars: status.reply.text.length, saved: kept.outcome });
+  }
+
   /** Follows a run Chrome has, until it is over or Chrome stops answering. */
   async function follow(id: string, first: ChromeTransferStatus) {
     let status: ChromeTransferStatus | undefined = first;
@@ -196,6 +233,7 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
       const run = runs.get(id);
       if (!run) return;
       if (status) {
+        if (status.stage === "completed" && status.verified && status.reply && deps.keepReply) return keep(id, status);
         if (take(id, status)) return;
         lastHeard = deps.now();
         problem = undefined;
@@ -272,10 +310,11 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
 
   return {
     /** Starts a transfer; resolves its id at once (the run goes on). */
-    start(input: { workspaceId: string; provider: AiProviderId; prepare: Prepare }): string {
+    start(input: { workspaceId: string; provider: AiProviderId; prepare: Prepare; kind?: "project" | "selection"; request?: string }): string {
       const id = (deps.newId ?? newContextTransferId)();
       const now = deps.now();
-      runs.set(id, { id, workspaceId: input.workspaceId, provider: input.provider, stage: "initializing", submitted: false, verified: false, attempts: 1, startedAt: now, updatedAt: now, trace: [{ at: now, side: "hubble", stage: "initializing" }] });
+      const request = input.request?.trim().slice(0, 2000);
+      runs.set(id, { id, workspaceId: input.workspaceId, provider: input.provider, stage: "initializing", submitted: false, verified: false, attempts: 1, startedAt: now, updatedAt: now, trace: [{ at: now, side: "hubble", stage: "initializing" }], ...(input.kind ? { kind: input.kind } : {}), ...(request ? { request } : {}) });
       work.set(id, { prepare: input.prepare });
       log("context-transfer-created", { id, provider: input.provider });
       notify();
@@ -287,7 +326,7 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
     retry(id: string): boolean {
       const run = runs.get(id);
       if (!run || driving.has(id) || !TERMINAL_TRANSFER_STAGES.has(run.stage) || run.stage === "completed") return false;
-      patch(id, { stage: "initializing", attempts: run.attempts + 1, error: undefined, detail: undefined, failedAt: undefined, cancelRefused: undefined, cleared: undefined });
+      patch(id, { stage: "initializing", attempts: run.attempts + 1, error: undefined, detail: undefined, failedAt: undefined, cancelRefused: undefined, cleared: undefined, saved: undefined });
       log("context-transfer-retry", { id, attempt: run.attempts + 1, submitted: run.submitted });
       void drive(id);
       return true;
@@ -297,7 +336,7 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
     cancel(id: string): boolean {
       const run = runs.get(id);
       if (!run || TERMINAL_TRANSFER_STAGES.has(run.stage) || run.cancelRequested) return false;
-      if (run.submitted || run.stage === "sending-message" || run.stage === "verifying-send") {
+      if (run.submitted || ["sending-message", "verifying-send", "waiting-for-reply", "reading-reply", "saving-reply"].includes(run.stage)) {
         patch(id, { cancelRefused: true });
         return false;
       }

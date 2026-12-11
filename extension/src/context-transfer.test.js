@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHandoffRunner } from "./ai-handoff.js";
 import { CONTEXT_TRANSFER_KEY, CONTEXT_TRANSFER_STAGES, CONTEXT_TRANSFER_TIMING, createContextTransferRunner, promptIsInConversation } from "./context-transfer.js";
 
 const ID = "ctx_0123456789abcdef01234567";
@@ -10,7 +11,7 @@ const CHAT = "https://gemini.google.com/app/0a1b2c3d4e5f6789";
  * A fake Chrome: one Gemini tab, a transfer runner whose outcome is scripted, a
  * page whose reads are a queue (the last entry repeats), a virtual clock.
  */
-function world({ transfer = { ok: true, state: "submitted", tabId: 7 }, reads = [], signals = [{ ok: true, responding: false }], tab = { id: 7, url: NEW_CHAT, status: "complete", windowId: 1 }, afterSend = CHAT } = {}) {
+function world({ transfer = { ok: true, state: "submitted", tabId: 7 }, reads = [], signals = [{ ok: true, responding: false }], tab = { id: 7, url: NEW_CHAT, status: "complete", windowId: 1 }, afterSend = CHAT, replies = false } = {}) {
   const state = { store: {}, transfers: [], steps: [], created: [], activated: [], clock: 1_000_000, tab: tab && { ...tab }, logs: [], permissionCancels: [] };
   const next = (queue) => (queue.length > 1 ? queue.shift() : queue[0]);
   const deps = {
@@ -73,14 +74,20 @@ function world({ transfer = { ok: true, state: "submitted", tabId: 7 }, reads = 
     now: () => state.clock,
     sleep: async (ms) => {
       state.clock += ms;
-      await Promise.resolve();
+      // A real turn of the event loop, as in Chrome: a run polling while another waits never starves the rest.
+      await new Promise((resolve) => setTimeout(resolve, 0));
     },
     log: (stage, fields) => state.logs.push([stage, fields]),
     keepAlive: () => () => {},
   };
+  if (replies) {
+    // The real reply reader (ai-handoff.js) over the same fake Chrome, as background.js wires it.
+    const handoffs = createHandoffRunner(deps);
+    deps.replies = { watch: (request) => handoffs.adopt(request), status: (id) => handoffs.status({ handoffId: id }) };
+  }
   const runner = createContextTransferRunner(deps);
   const settle = async () => {
-    for (let index = 0; index < 4000; index++) {
+    for (let index = 0; index < 40000; index++) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (!runner.isActive(ID)) return runner.status({ transferId: ID });
     }
@@ -251,5 +258,51 @@ describe("cancelling", () => {
     expect(await w.runner.cancel({ transferId: ID })).toMatchObject({ accepted: false, reason: "unknown-transfer" });
     expect(await w.runner.status({ transferId: ID })).toMatchObject({ known: false, stage: "failed", error: "unknown-transfer" });
     expect(await w.runner.start({ transferId: "bad id", provider: "gemini", text: PROMPT })).toMatchObject({ known: false });
+  });
+});
+
+describe("the reply, brought back", () => {
+  it("waits for Gemini's answer after the message is seen, and completes with it — sent once", async () => {
+    const w = world({ replies: true, reads: [withPrompt(), withPrompt("Understood. First, the billing"), withPrompt("Understood. First, the billing webhook."), withPrompt("Understood. First, the billing webhook.")] });
+    await w.start();
+    const done = await w.settle();
+    expect(done).toMatchObject({ stage: "completed", submitted: true, verified: true, chatUrl: CHAT, reply: { text: "Understood. First, the billing webhook." } });
+    const trace = stages(w.state);
+    expect(trace.slice(trace.indexOf("verifying-send"))).toEqual(expect.arrayContaining(["verifying-send", "waiting-for-reply", "completed"]));
+    expect(trace.indexOf("waiting-for-reply")).toBeGreaterThan(trace.indexOf("verifying-send"));
+    for (const stage of trace) expect(CONTEXT_TRANSFER_STAGES).toContain(stage);
+    expect(w.state.transfers).toHaveLength(1);
+    expect(w.state.steps.filter((step) => step === "submit")).toHaveLength(0);
+    // The prompt is gone from every record once the run is over; the reply stays until Hubble has it.
+    expect(JSON.stringify(w.state.store)).not.toContain("Wire the billing webhook");
+    expect(JSON.stringify(w.state.logs)).not.toContain("billing webhook");
+  });
+
+  it("says the message was sent when the reply fails, and Try again only reads again — never a second message", async () => {
+    const reads = [withPrompt(), withPrompt("I seem to be encountering an error.")];
+    const w = world({ replies: true, reads });
+    await w.start();
+    const failed = await w.settle();
+    expect(failed).toMatchObject({ stage: "failed", error: "provider-error", failedStage: "waiting-for-reply", submitted: true, verified: true });
+    // Gemini answered after all (the person pressed Retry there): Try again reads it, and sends nothing.
+    reads.splice(0, reads.length, withPrompt("Here is the plan."));
+    await w.runner.start({ transferId: ID, provider: "gemini", text: PROMPT });
+    const done = await w.settle();
+    expect(done).toMatchObject({ stage: "completed", reply: { text: "Here is the plan." } });
+    expect(w.state.transfers).toHaveLength(1);
+    expect(w.state.steps.filter((step) => step === "submit")).toHaveLength(0);
+  });
+
+  it("refuses to cancel once the reply is being waited for", async () => {
+    const w = world({
+      replies: true,
+      reads: [withPrompt(), (state) => (state.released ? withPrompt("Done.") : new Promise((resolve) => (state.release = () => ((state.released = true), resolve(withPrompt("Done.")))))) ],
+    });
+    await w.start();
+    for (let index = 0; index < 400 && !w.state.release; index++) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(w.state.store[CONTEXT_TRANSFER_KEY][ID].stage).toBe("waiting-for-reply");
+    expect(await w.runner.cancel({ transferId: ID })).toMatchObject({ accepted: false, reason: "already-sent" });
+    w.state.release();
+    expect(await w.settle()).toMatchObject({ stage: "completed", reply: { text: "Done." } });
   });
 });
