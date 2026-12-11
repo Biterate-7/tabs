@@ -1683,6 +1683,11 @@ const contextTransfers = createContextTransferRunner({
   cancelPermission: (transferId) => {
     for (const [opId, answer] of permissionWaits) if (opId === transferId || opId.startsWith(`${transferId}-`)) answer(false, { close: true });
   },
+  // The reply is read by the handoff's reader (one reader for every reply Hubble brings back), never sent again.
+  replies: {
+    watch: (request) => handoffs.adopt(request),
+    status: (id) => handoffs.status({ handoffId: id }),
+  },
   store: {
     get: async (key) => (await chrome.storage.session.get(key))?.[key],
     set: (key, value) => chrome.storage.session.set({ [key]: value }),

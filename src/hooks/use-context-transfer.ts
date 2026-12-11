@@ -6,7 +6,7 @@ import { createContextTransferRunner } from "@/lib/context-transfer/runner"
 import { desktopExtensionLink } from "@/lib/platform/desktop"
 import { isDesktop } from "@/lib/platform/detect"
 import type { BrowserActionName } from "@/lib/browser/protocol"
-import type { ContextTransferRun, ContextTransferRunner } from "@/lib/context-transfer/runner"
+import type { ContextTransferRun, ContextTransferRunner, KeepReply } from "@/lib/context-transfer/runner"
 
 /**
  * The app's one context-transfer runner (lib/context-transfer/runner) — so a
@@ -21,6 +21,16 @@ import type { ContextTransferRun, ContextTransferRunner } from "@/lib/context-tr
 
 let shared: ContextTransferRunner | null = null
 
+/**
+ * Who keeps the AI app's reply in the project: the app shell, which owns the
+ * project store and its one conversation save. Set while the shell is mounted.
+ */
+let replyKeeper: KeepReply | null = null
+
+export function setContextTransferReplyKeeper(keeper: KeepReply | null) {
+  replyKeeper = keeper
+}
+
 export function contextTransferRunner(): ContextTransferRunner {
   shared ??= createContextTransferRunner({
     command: async (action, args, options) => {
@@ -28,6 +38,7 @@ export function contextTransferRunner(): ContextTransferRunner {
       const answer = await sendBrowserCommand(action as BrowserActionName, args, { timeoutMs: options.timeoutMs, background: options.background })
       return answer.ok ? { ok: true, result: answer.result } : { ok: false, error: answer.error }
     },
+    keepReply: (run, reply) => (replyKeeper ? replyKeeper(run, reply) : Promise.resolve({ ok: false as const, error: "reply-not-saved", detail: "Hubble's project store isn't open" })),
     now: () => Date.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     // One line per event, keyed by the run's id — the same id Hubble for Chrome logs as `transferId` (its service
@@ -43,6 +54,16 @@ export function useLatestContextTransfer(workspaceId: string): ContextTransferRu
   return useSyncExternalStore(
     runner.subscribe,
     () => runner.latest(workspaceId),
+    () => undefined
+  )
+}
+
+/** One transfer, re-rendered as it changes (undefined when there is none, or it was dismissed). */
+export function useContextTransfer(id: string | null): ContextTransferRun | undefined {
+  const runner = contextTransferRunner()
+  return useSyncExternalStore(
+    runner.subscribe,
+    () => (id ? runner.get(id) : undefined),
     () => undefined
   )
 }

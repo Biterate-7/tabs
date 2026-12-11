@@ -9,8 +9,9 @@ import type { AiProviderId } from "@/lib/providers/registry";
  *
  *   start_context_transfer  { transferId, provider, text } → ChromeTransferStatus
  *       Starts the run and answers at once. The same id again never sends
- *       twice: a run that was sent is only verified again; a completed one
- *       brings its chat to the front.
+ *       twice: a run that was sent is only verified (and its reply read)
+ *       again; a completed one brings its chat to the front.
+ *       "completed" carries the AI app's reply, for Hubble to keep in the project.
  *   get_context_transfer    { transferId } → ChromeTransferStatus
  *   cancel_context_transfer { transferId } → ChromeTransferStatus & { accepted, reason? }
  *
@@ -31,6 +32,8 @@ export type ChromeTransferStage =
   | "inserting-context"
   | "sending-message"
   | "verifying-send"
+  | "waiting-for-reply"
+  | "reading-reply"
   | "completed"
   | "failed"
   | "cancelled";
@@ -44,10 +47,17 @@ export const CHROME_TRANSFER_STAGES: readonly ChromeTransferStage[] = [
   "inserting-context",
   "sending-message",
   "verifying-send",
+  "waiting-for-reply",
+  "reading-reply",
   "completed",
   "failed",
   "cancelled",
 ];
+
+/** The longest reply Hubble takes (Chrome's own bound: ai-handoff.js HANDOFF_REPLY_CHARS). */
+export const TRANSFER_REPLY_CHARS = 400_000;
+
+export type ChromeTransferReply = { text: string; partial: boolean; truncated: boolean };
 
 export type ChromeTransferStatus = {
   transferId: string;
@@ -66,6 +76,12 @@ export type ChromeTransferStatus = {
   cleared?: boolean;
   cancelRequested?: boolean;
   chatUrl?: string;
+  /** The chat's title as the app shows it. */
+  chatTitle?: string;
+  /** Characters of the reply so far, while it is written. */
+  progressChars?: number;
+  /** The app's answer: on a completed run only. */
+  reply?: ChromeTransferReply;
   trace?: { at: number; stage: string; error?: string }[];
   /** cancel_context_transfer only: whether the run will stop, and why not. */
   accepted?: boolean;
@@ -95,6 +111,16 @@ export function readChromeTransferStatus(raw: unknown, transferId: string, provi
   if (source.cleared === true) status.cleared = true;
   if (source.cancelRequested === true) status.cancelRequested = true;
   if (isProviderChatUrl(provider, source.chatUrl)) status.chatUrl = source.chatUrl;
+  if (typeof source.chatTitle === "string") {
+    const title = source.chatTitle.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 300);
+    if (title) status.chatTitle = title;
+  }
+  if (typeof source.progressChars === "number" && Number.isInteger(source.progressChars) && source.progressChars >= 0) status.progressChars = source.progressChars;
+  if (stage === "completed" && source.reply && typeof source.reply === "object" && !Array.isArray(source.reply)) {
+    const reply = source.reply as Record<string, unknown>;
+    const text = typeof reply.text === "string" ? reply.text.replace(/\u0000/g, "").trim() : "";
+    if (text) status.reply = { text: text.slice(0, TRANSFER_REPLY_CHARS), partial: reply.partial === true, truncated: reply.truncated === true || text.length > TRANSFER_REPLY_CHARS };
+  }
   if (Array.isArray(source.trace)) {
     const trace = source.trace
       .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object")

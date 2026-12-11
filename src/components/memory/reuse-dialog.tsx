@@ -13,6 +13,10 @@ import { ProviderBadge, ProviderMark } from "./provider-mark"
 import { useAiTransfer } from "@/hooks/use-ai-transfer"
 import { useAiExtensionRunner, useLiveRun } from "@/hooks/use-ai-extensions"
 import { useProjectContents } from "@/hooks/use-project-contents"
+import { contextTransferRunner, useContextTransfer } from "@/hooks/use-context-transfer"
+import { ContinueInAiStatus } from "@/components/project/continue-in-ai"
+import { CONTEXT_TRANSFER_PROVIDERS } from "@/lib/context-transfer/collect"
+import { TERMINAL_TRANSFER_STAGES } from "@/lib/context-transfer/runner"
 import { extensionPromptOf } from "@/lib/ai-extensions/prompt"
 import { canRetry, errorWords as extensionErrorWords, failedAtWords, handoffStepWords, stageWords } from "@/lib/ai-extensions/words"
 import { conversationRecordsOf } from "@/lib/conversations/intelligence/canonical"
@@ -215,7 +219,13 @@ export function ReuseDialog({
   const desktopApp = support?.available === false && support.reason === "desktop"
   const canHandoff = desktopApp && runner !== null && linkPaired === true
   const viaHandoff = canHandoff && parentRecord !== undefined
-  const running = transfer.run.status === "running" || handoffBusy
+  // No saved conversation to keep the reply under: Hubble for Chrome still sends it, waits for the reply and saves it
+  // in this project as a new conversation (lib/context-transfer, the same run as Continue in Gemini) — never a paste.
+  const viaContextTransfer = canHandoff && parentRecord === undefined && CONTEXT_TRANSFER_PROVIDERS.includes(provider)
+  const [contextTransferId, setContextTransferId] = useState<string | null>(null)
+  const contextTransfer = useContextTransfer(contextTransferId)
+  const contextTransferBusy = contextTransfer !== undefined && !TERMINAL_TRANSFER_STAGES.has(contextTransfer.stage)
+  const running = transfer.run.status === "running" || handoffBusy || contextTransferBusy
 
   function setProvider(next: AiProviderId) {
     setProviderState(next)
@@ -314,6 +324,26 @@ export function ReuseDialog({
     onTransferred?.({ items: refs.length, provider, sent: true })
   }
 
+  /** Hubble Desktop, no saved conversation chosen: this message sent through Hubble for Chrome, the reply saved in the project. */
+  function startContextTransfer() {
+    if (!viaContextTransfer || running || overLimit || empty) return
+    const message = text
+    const counts = { decisions: 0, constraints: 0, tasks: 0, done: 0, questions: 0, conversations: 0, sources: 0, notes: 0, quoted: refs.length, named: 0 }
+    const id = contextTransferRunner().start({
+      workspaceId: workspace.id,
+      provider,
+      kind: "selection",
+      request,
+      // The message is the one on screen: what the person sees is what is sent.
+      prepare: async ({ stage }) => {
+        stage("generating-prompt")
+        return { ok: true, prompt: { text: message, limit: plan.limit, overLimit: message.length > plan.limit, counts, sources: refs, promptHash: "" } }
+      },
+    })
+    setContextTransferId(id)
+    onTransferred?.({ items: refs.length, provider, sent: true })
+  }
+
   async function saveOriginal(noteId: string, name: string) {
     const stored = await getFile(workspace.id, noteId).catch(() => undefined)
     if (stored) await saveFile(name, new Uint8Array(stored.bytes), stored.type || "application/octet-stream").catch(() => false)
@@ -327,7 +357,7 @@ export function ReuseDialog({
 
   // While Hubble looks for the extension (a moment), the button reads as it will with it, disabled.
   const primaryLabel =
-    viaHandoff || canTransfer || support === null || (desktopApp && linkPaired === null) ? (viaHandoff || mode === "send" ? `Send to ${providerName}` : `Open in ${providerName}`) : `Copy & open ${providerName}`
+    viaHandoff || viaContextTransfer || canTransfer || support === null || (desktopApp && linkPaired === null) ? (viaHandoff || viaContextTransfer || mode === "send" ? `Send to ${providerName}` : `Open in ${providerName}`) : `Copy & open ${providerName}`
 
   const savedFiles = files.filter((item) => item.ref.kind === "note")
   const offerSaves = copy.status === "copied" && copy.opened && savedFiles.length > 0
@@ -350,8 +380,10 @@ export function ReuseDialog({
           <DialogDescription>
             {canTransfer
               ? `Bring what you choose from ${name} into a new chat. Nothing is sent unless you choose Send automatically.`
-              : canHandoff
-                ? `Hubble for Chrome opens ${providerName}, sends what you choose from ${name}, waits for the reply and keeps it under the conversation you chose. Nothing is sent until you press Send.`
+              : viaContextTransfer
+                ? `Hubble for Chrome opens ${providerName}, sends what you choose from ${name}, waits for the reply and saves it in ${name} as a new conversation. Nothing is sent until you press Send.`
+                : canHandoff
+                  ? `Hubble for Chrome opens ${providerName}, sends what you choose from ${name}, waits for the reply and keeps it under the conversation you chose. Nothing is sent until you press Send.`
                 : `Copy what you choose from ${name} into any AI chat. The app receives only this text.`}
           </DialogDescription>
         </DialogHeader>
@@ -578,6 +610,8 @@ export function ReuseDialog({
           )}
         </div>
 
+        {contextTransfer && <ContinueInAiStatus run={contextTransfer} />}
+
         <DialogFooter className="items-center gap-3 sm:justify-between">
           <div role="status" className="flex min-w-0 flex-col gap-1 text-meta text-muted-foreground" data-transfer-status>
             {handoff ? (
@@ -587,13 +621,17 @@ export function ReuseDialog({
                 onRetry={() => runner?.retry(workspace.id, handoff.id)}
                 {...(onOpenExtension ? { onOpen: () => onOpenExtension({ recordId: handoff.recordId, extensionId: handoff.id }) } : {})}
               />
+            ) : contextTransfer ? (
+              <span className="hidden" data-context-transfer-in-dialog={contextTransfer.id} />
             ) : handoffProblem ? (
               <span className="text-destructive">{handoffProblem}</span>
             ) : desktopApp && copy.status === "idle" && linkPaired !== null ? (
               <span data-handoff-hint>
                 {viaHandoff
                   ? `${providerName}'s reply will be kept under “${parentRecord!.title}”.`
-                  : canHandoff
+                  : viaContextTransfer
+                    ? `Hubble for Chrome sends this to ${providerName}, waits for the reply and saves it in ${name} as a conversation.`
+                    : canHandoff
                     ? "To have Hubble send this and bring the reply back, include a saved conversation — the reply is kept under it. Without one, Hubble copies the message and opens the app."
                     : !runner
                       ? "Hubble Desktop can't type into your browser, so it copies the message and opens the app for you to paste."
@@ -630,8 +668,9 @@ export function ReuseDialog({
             </Button>
             <Button
               type="button"
-              onClick={() => void (viaHandoff ? startHandoff() : canTransfer ? startTransfer() : copyAndOpen())}
-              disabled={empty || running || support === null || (desktopApp && linkPaired === null) || ((canTransfer || viaHandoff) && overLimit)}
+              onClick={() => void (viaHandoff ? startHandoff() : viaContextTransfer ? startContextTransfer() : canTransfer ? startTransfer() : copyAndOpen())}
+              disabled={empty || running || support === null || (desktopApp && linkPaired === null) || ((canTransfer || viaHandoff || viaContextTransfer) && overLimit)}
+              data-context-transfer-action={viaContextTransfer ? "" : undefined}
               data-handoff={viaHandoff ? "" : undefined}
               data-transfer-action
             >

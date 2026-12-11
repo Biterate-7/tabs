@@ -1,7 +1,8 @@
 // Continue in <AI app>, in the extension: Hubble Desktop hands over a whole
 // project's context-transfer prompt, and Hubble for Chrome carries it into a
-// new chat, sends it, and confirms the AI app received it. The person then
-// keeps working in that chat; no reply is brought back (that is ai-handoff.js).
+// new chat, sends it, confirms the AI app received it, and brings the app's
+// reply back for Hubble to keep in the project. Watching the reply is
+// ai-handoff.js's (`adopt`): one reply reader, never a second send.
 //
 //   Hubble Desktop ── start_context_transfer  { transferId, provider, text } ──► start (answers at once)
 //                  ── get_context_transfer    { transferId } ─────────────────► where it is
@@ -15,7 +16,11 @@
 //
 //   initializing → [waiting-for-permission] → opening-provider →
 //   waiting-for-provider → locating-input → inserting-context →
-//   sending-message → verifying-send → completed        (or failed / cancelled)
+//   sending-message → verifying-send → waiting-for-reply → reading-reply →
+//   completed                                            (or failed / cancelled)
+//
+// "completed" carries the reply. A run that failed after verifying-send was
+// sent (`verified`): a retry only reads the reply again.
 //
 // The steps up to sending are the transfer runner's (ai-transfer.js), which
 // owns the tab choice, the message box checks and the send button; its page
@@ -55,13 +60,16 @@ export const CONTEXT_TRANSFER_STAGES = Object.freeze([
   "inserting-context",
   "sending-message",
   "verifying-send",
+  "waiting-for-reply",
+  "reading-reply",
   "completed",
   "failed",
   "cancelled",
 ]);
 
 export const CONTEXT_TRANSFER_KEY = "hubble_context_transfers";
-const KEPT = 12;
+// Few: a finished run keeps its reply (up to ai-handoff's HANDOFF_REPLY_CHARS) until Hubble has it, in chrome.storage.session's 10 MB.
+const KEPT = 8;
 export const CONTEXT_TRANSFER_TRACE_KEPT = 40;
 
 export const CONTEXT_TRANSFER_TIMING = {
@@ -107,6 +115,8 @@ export function promptIsInConversation(turns, prompt) {
  *   read(tabId, waitMs)                                         readConversationFromPage's raw answer
  *   tabs.{get, query, create, update}, windows.update, waitForTab(tabId, ms)
  *   cancelPermission(transferId)                                answers a waiting permission window "no"
+ *   replies.watch({ handoffId, provider, text, tabId, chatUrl }) ai-handoff.js adopt: reads the reply, never sends
+ *   replies.status(id)                                          ai-handoff.js status
  *   store.get(key) / store.set(key, value)                      chrome.storage.session
  *   now(), sleep(ms), log(stage, fields), keepAlive() → stop
  */
@@ -182,6 +192,9 @@ export function createContextTransferRunner(deps) {
       ...(cancelling.has(id) && !["completed", "failed", "cancelled"].includes(entry.stage) ? { cancelRequested: true } : {}),
       ...(Array.isArray(entry.trace) && entry.trace.length > 0 ? { trace: entry.trace } : {}),
       ...(entry.chatUrl ? { chatUrl: entry.chatUrl } : {}),
+      ...(entry.chatTitle ? { chatTitle: entry.chatTitle } : {}),
+      ...(Number.isInteger(entry.progressChars) ? { progressChars: entry.progressChars } : {}),
+      ...(entry.stage === "completed" && entry.reply ? { reply: entry.reply } : {}),
     };
   }
 
@@ -287,15 +300,60 @@ export function createContextTransferRunner(deps) {
       const read = checkPageRead(raw && typeof raw === "object" ? { ...raw, responding: false } : raw);
       lastRead = read.ok ? `read ${read.turns.length} turn${read.turns.length === 1 ? "" : "s"}` : `read: ${read.error}`;
       if (read.ok && promptIsInConversation(read.turns, text)) {
-        await save(id, { stage: "completed", verified: true, completedAt: deps.now(), ...(chatUrl ? { chatUrl } : {}) });
         deps.log("context-transfer-verified", { transferId: id, provider, turns: read.turns.length, chat: Boolean(chatUrl) });
-        return undefined;
+        if (!deps.replies) return save(id, { stage: "completed", verified: true, completedAt: deps.now(), ...(chatUrl ? { chatUrl } : {}) });
+        await save(id, { verified: true, verifiedAt: deps.now(), ...(chatUrl ? { chatUrl } : {}) });
+        return awaitReply(id, provider, text, tabId);
       }
       // The app's own notice in place of the conversation (a sign-in or usage limit on a signed-out account).
       const signals = await step(tabId, "signals", { prompt: text });
       if (signals.ok && signals.notice && signals.notice !== "provider-error") return save(id, { stage: "failed", error: signals.notice, detail: lastRead });
       if (deps.now() >= deadline) return save(id, { stage: "failed", error: "send-not-verified", detail: `The message wasn't seen in the conversation within ${Math.round(CONTEXT_TRANSFER_TIMING.verifyMs / 1000)} s (${lastRead})` });
       await deps.sleep(CONTEXT_TRANSFER_TIMING.pollMs);
+    }
+  }
+
+  /**
+   * waiting-for-reply → reading-reply → completed: the app's answer, read by
+   * ai-handoff.js (`adopt`) in the tab the message was sent in, or its chat
+   * opened again. `resume`: the reader already has this run (the worker
+   * restarted while it read), so it is only followed. Never sends.
+   */
+  async function awaitReply(id, provider, text, tabId, { resume = false } = {}) {
+    const entry = await record(id);
+    await save(id, { stage: "waiting-for-reply", error: undefined, detail: undefined });
+    const ask = async (first) => {
+      try {
+        return first ? await deps.replies.watch({ handoffId: id, provider, text, ...(Number.isInteger(tabId) ? { tabId } : {}), ...(entry?.chatUrl ? { chatUrl: entry.chatUrl } : {}) }) : await deps.replies.status(id);
+      } catch {
+        return undefined;
+      }
+    };
+    let answer = await ask(!resume);
+    let quiet = 0;
+    for (;;) {
+      const seen = answer && typeof answer === "object" ? answer : undefined;
+      if (!seen) {
+        // The reader didn't answer: a few misses in a row and the run says so (a retry reads again).
+        if (++quiet > 5) return save(id, { stage: "failed", error: "reply-unreadable", failedStage: "waiting-for-reply", detail: "The reply reader stopped answering" });
+      } else {
+        quiet = 0;
+        const now = await record(id);
+        if (seen.chatUrl && seen.chatUrl !== now?.chatUrl) await save(id, { chatUrl: seen.chatUrl });
+        if (seen.stage === "done" && seen.reply && typeof seen.reply.text === "string" && seen.reply.text.trim()) {
+          await save(id, { stage: "completed", completedAt: deps.now(), reply: seen.reply, progressChars: undefined, ...(seen.chatTitle ? { chatTitle: seen.chatTitle } : {}) });
+          deps.log("context-transfer-reply", { transferId: id, provider, chars: seen.reply.text.length, partial: seen.reply.partial === true });
+          return undefined;
+        }
+        if (seen.stage === "failed" || seen.known === false || seen.stage === "done") {
+          const error = seen.known === false || seen.stage === "done" ? "reply-unreadable" : seen.error || "reply-unreadable";
+          return save(id, { stage: "failed", error, failedStage: "waiting-for-reply", ...(seen.detail ? { detail: String(seen.detail).slice(0, 200) } : {}) });
+        }
+        const stage = seen.stage === "generating" || seen.stage === "reading" ? "reading-reply" : "waiting-for-reply";
+        await save(id, { stage, ...(Number.isInteger(seen.progressChars) ? { progressChars: seen.progressChars } : {}) });
+      }
+      await deps.sleep(CONTEXT_TRANSFER_TIMING.pollMs);
+      answer = await ask(false);
     }
   }
 
@@ -420,7 +478,10 @@ export function createContextTransferRunner(deps) {
       return view(id, await record(id));
     }
     cancelling.delete(id);
-    if (known?.submitted || known?.possiblySent) {
+    if (known?.verified && deps.replies) {
+      // Sent and seen in the conversation: only the reply is read again.
+      void own(id, () => awaitReply(id, provider, text, known.tabId));
+    } else if (known?.submitted || known?.possiblySent) {
       // Sent (or maybe sent): only ever checked again — a second message is worse than asking the person to look.
       void own(id, () => reverify(id, provider, text, known));
     } else if (known?.typed && Number.isInteger(known.tabId)) {
@@ -437,7 +498,10 @@ export function createContextTransferRunner(deps) {
   async function status({ transferId: id } = {}) {
     if (!ID.test(id || "")) return view(id, undefined);
     const entry = await record(id);
-    if (entry && !active.has(id) && !["completed", "failed", "cancelled"].includes(entry.stage)) {
+    if (entry && !active.has(id) && entry.verified && deps.replies && (entry.stage === "waiting-for-reply" || entry.stage === "reading-reply")) {
+      // The worker restarted while the reply was read: the reader picks its run up again (status), and this follows it.
+      void own(id, () => awaitReply(id, entry.provider, "", entry.tabId, { resume: true }));
+    } else if (entry && !active.has(id) && !["completed", "failed", "cancelled"].includes(entry.stage)) {
       // Stopped while pressing send, Hubble can't know whether it went: a retry then only checks, never sends blind.
       const midSend = entry.stage === "sending-message" || entry.stage === "verifying-send";
       await save(id, { stage: "failed", error: "interrupted", detail: "Chrome stopped this run before it finished", ...(midSend && !entry.submitted ? { possiblySent: true } : {}) });
@@ -455,7 +519,7 @@ export function createContextTransferRunner(deps) {
     const entry = await record(id);
     if (!entry) return { ...view(id, undefined), accepted: false, reason: "unknown-transfer" };
     if (["completed", "failed", "cancelled"].includes(entry.stage)) return { ...view(id, entry), accepted: false, reason: entry.submitted ? "already-sent" : "finished" };
-    if (entry.submitted || entry.stage === "sending-message" || entry.stage === "verifying-send") return { ...view(id, entry), accepted: false, reason: "already-sent" };
+    if (entry.submitted || ["sending-message", "verifying-send", "waiting-for-reply", "reading-reply"].includes(entry.stage)) return { ...view(id, entry), accepted: false, reason: "already-sent" };
     if (!active.has(id)) {
       await save(id, { stage: "cancelled" });
       return { ...view(id, await record(id)), accepted: true };

@@ -17,6 +17,8 @@ export const VISIBLE_STEPS: readonly { stage: ContextTransferStage; label: (app:
   { stage: "inserting-context", label: () => "Putting the context in" },
   { stage: "sending-message", label: () => "Sending" },
   { stage: "verifying-send", label: (app) => `Checking ${app} received it` },
+  { stage: "waiting-for-reply", label: (app) => `${app}'s reply` },
+  { stage: "saving-reply", label: () => "Saved to the project" },
 ];
 
 const ORDER: readonly ContextTransferStage[] = [
@@ -31,6 +33,9 @@ const ORDER: readonly ContextTransferStage[] = [
   "inserting-context",
   "sending-message",
   "verifying-send",
+  "waiting-for-reply",
+  "reading-reply",
+  "saving-reply",
   "completed",
 ];
 
@@ -61,13 +66,19 @@ export function stepIndexOf(stage: ContextTransferStage): number {
       return 5;
     case "verifying-send":
       return 6;
+    case "waiting-for-reply":
+    case "reading-reply":
+      return 7;
+    case "saving-reply":
+      return 8;
     default:
       return VISIBLE_STEPS.length;
   }
 }
 
 /** The status line while it runs. */
-export function stageWords(stage: ContextTransferStage, provider: AiProviderId): string {
+/** A run's own words: a completed one says whether the reply came back (an older Hubble for Chrome doesn't bring it). */
+export function stageWords(stage: ContextTransferStage, provider: AiProviderId, run?: { saved?: unknown }): string {
   const app = aiProviderName(provider);
   switch (stage) {
     case "initializing":
@@ -91,8 +102,14 @@ export function stageWords(stage: ContextTransferStage, provider: AiProviderId):
       return `Sending it in ${app}…`;
     case "verifying-send":
       return `Checking that ${app} received it…`;
+    case "waiting-for-reply":
+      return `Sent. Waiting for ${app} to answer…`;
+    case "reading-reply":
+      return `${app} is answering…`;
+    case "saving-reply":
+      return `Saving ${app}'s reply to this project…`;
     case "completed":
-      return `Sent. ${app} has your project's context — carry on there.`;
+      return run?.saved ? `${app} answered. Its reply is saved in this project — carry on there or here.` : `Sent. ${app} has your project's context — carry on there.`;
     case "cancelled":
       return "Cancelled. Nothing was sent.";
     case "failed":
@@ -138,9 +155,19 @@ export function errorWords(error: string | undefined, provider: AiProviderId, ru
         ? `Send was pressed, but the message didn't show in ${app}'s conversation. Look in ${app} before trying again — trying again only checks, it never sends a second time.`
         : `Hubble can't tell whether the message reached ${app}. Look in ${app}; trying again only checks, it never sends a second time.`;
     case "rate-limited":
-      return `${app} says you've reached its usage limit.`;
+      return sent ? `The message was sent, but ${app} says you've reached its usage limit, so it didn't answer.` : `${app} says you've reached its usage limit.`;
+    case "no-reply":
+      return `The message was sent, but ${app} didn't start answering. Look in ${app}; Try again only reads its answer, it never sends again.`;
+    case "reply-timeout":
+      return `The message was sent, but ${app}'s answer didn't finish in time. Try again reads it once it's done — nothing is sent again.`;
+    case "reply-unreadable":
+      return `The message was sent, but Hubble couldn't read ${app}'s answer. Try again reads it again — nothing is sent again.`;
+    case "stopped":
+      return `The message was sent, but the answer was stopped in ${app} before it finished.`;
+    case "reply-not-saved":
+      return `${app} answered, but Hubble couldn't save the reply on this device. Try again saves it — nothing is sent again.`;
     case "provider-error":
-      return `${app} showed an error.`;
+      return sent ? `The message was sent, but ${app} answered with an error. Try again reads its answer again — nothing is sent again.` : `${app} showed an error.`;
     case "tab-closed":
       return sent ? `The message was sent, but ${app}'s tab was closed before Hubble could confirm it — look for it in ${app}'s recent chats.` : `${app}'s tab was closed before the context was sent.`;
     case "navigated-away":
@@ -172,6 +199,9 @@ export function failedAtWords(failedAt: string | undefined, provider: AiProvider
     "inserting-context": "putting the context in",
     "sending-message": "sending",
     "verifying-send": `checking ${app} received it`,
+    "waiting-for-reply": `waiting for ${app}'s reply`,
+    "reading-reply": `reading ${app}'s reply`,
+    "saving-reply": "saving the reply to the project",
     "unknown-transfer": "Chrome had no record of it",
   };
   return words[stage] ?? stage;

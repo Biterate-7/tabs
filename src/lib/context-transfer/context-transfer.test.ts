@@ -9,12 +9,13 @@ import { buildContextTransferPrompt, CONTINUATION_INSTRUCTION } from "./prompt";
 import { ANALYSIS_WAIT, pendingAnalysis, prepareProject } from "./collect";
 import { createContextTransferRunner, TRANSFER_RUNNER_TIMING } from "./runner";
 import { CHROME_TRANSFER_STAGES, CONTEXT_TRANSFER_ACTIONS, readChromeTransferStatus } from "./wire";
-import { canRetryTransfer, errorWords, stageWords } from "./words";
+import { canRetryTransfer, errorWords, stageWords, VISIBLE_STEPS } from "./words";
+import { replyConversationInput } from "./reply";
 import type { ProjectNote } from "@/lib/notes/notes";
 import type { ResourceContent, TabResource } from "@/lib/resources/types";
 import type { Tab } from "@/lib/tabs/types";
 import type { Workspace } from "@/lib/workspace/types";
-import type { Prepare, TransferCommand } from "./runner";
+import type { KeepReply, Prepare, TransferCommand } from "./runner";
 import type { ContextTransferPrompt } from "./prompt";
 
 /**
@@ -183,7 +184,7 @@ type Answer = Awaited<ReturnType<TransferCommand>>;
 /** A fake Chrome: each get answers the next scripted status; the clock moves with every sleep. */
 type Scripted = Record<string, unknown> | ((calls: { action: string }[]) => Record<string, unknown> | undefined);
 
-function rig(script: { start?: Answer; statuses?: Scripted[]; cancel?: Answer; getFails?: string } = {}) {
+function rig(script: { start?: Answer; statuses?: Scripted[]; cancel?: Answer; getFails?: string; keepReply?: KeepReply } = {}) {
   let clock = NOW;
   const calls: { action: string; args: Record<string, unknown>; background: boolean }[] = [];
   const statuses = [...(script.statuses ?? [])];
@@ -203,7 +204,7 @@ function rig(script: { start?: Answer; statuses?: Scripted[]; cancel?: Answer; g
     return { ok: true, result: { transferId: ID, known: true, submitted: false, verified: false, ...last } };
   };
   const logs: { event: string; data: Record<string, unknown> }[] = [];
-  const runner = createContextTransferRunner({ command, now: () => clock, sleep: (ms) => new Promise<void>((resolve) => setTimeout(() => ((clock += ms), resolve()), 0)), newId: () => ID, log: (event, data) => logs.push({ event, data }) });
+  const runner = createContextTransferRunner({ command, ...(script.keepReply ? { keepReply: script.keepReply } : {}), now: () => clock, sleep: (ms) => new Promise<void>((resolve) => setTimeout(() => ((clock += ms), resolve()), 0)), newId: () => ID, log: (event, data) => logs.push({ event, data }) });
   const seen: string[] = [];
   runner.subscribe(() => {
     const stage = runner.get(ID)?.stage;
@@ -425,5 +426,105 @@ describe("what Try again offers", () => {
     expect(canRetryTransfer({ stage: "failed", error: "tab-closed", submitted: true, chatUrl: "https://gemini.google.com/app/abc123def456" })).toBe(true);
     expect(canRetryTransfer({ stage: "failed", error: "tab-closed", submitted: false })).toBe(true);
     expect(errorWords("tab-closed", "gemini", { submitted: true })).toContain("Gemini's recent chats");
+  });
+});
+
+// ── The reply, brought back ────────────────────────────────────────────────
+
+const CHAT_URL = "https://gemini.google.com/app/abc123def456";
+const REPLY = { text: "Understood. The storage adapter is settled; next is the billing webhook.", partial: false, truncated: false };
+
+describe("Gemini's reply, kept in the project", () => {
+  it("waits for the reply after the message is seen, saves it, and only then completes — sent once", async () => {
+    const kept: { workspaceId: string; text: string; chatUrl?: string }[] = [];
+    const { runner, calls, seen } = rig({
+      keepReply: async (run, reply) => {
+        kept.push({ workspaceId: run.workspaceId, text: reply.text, ...(reply.chatUrl ? { chatUrl: reply.chatUrl } : {}) });
+        return { ok: true, title: "Storage adapter plan", outcome: "added" };
+      },
+      statuses: [
+        { stage: "sending-message" },
+        { stage: "verifying-send", ...sent },
+        { stage: "waiting-for-reply", ...sent, verified: true, chatUrl: CHAT_URL },
+        { stage: "reading-reply", ...sent, verified: true, chatUrl: CHAT_URL, progressChars: 40 },
+        { stage: "completed", ...sent, verified: true, chatUrl: CHAT_URL, chatTitle: "Storage adapter plan", reply: REPLY },
+      ],
+    });
+    runner.start({ workspaceId: "w3", provider: "gemini", kind: "project", prepare: prepared() });
+    const run = await settle(runner);
+    expect(seen.slice(seen.indexOf("verifying-send"))).toEqual(["verifying-send", "waiting-for-reply", "reading-reply", "saving-reply", "completed"]);
+    expect(run).toMatchObject({ stage: "completed", verified: true, chatUrl: CHAT_URL, saved: { title: "Storage adapter plan", outcome: "added" } });
+    expect(kept).toEqual([{ workspaceId: "w3", text: REPLY.text, chatUrl: CHAT_URL }]);
+    expect(calls.filter((call) => call.action === CONTEXT_TRANSFER_ACTIONS.start)).toHaveLength(1);
+    expect(stageWords("completed", "gemini", run)).toContain("reply is saved");
+    expect(stageWords("completed", "gemini", {})).toContain("Sent.");
+    for (const step of VISIBLE_STEPS) expect(["collecting-context", "generating-prompt", "opening-provider", "locating-input", "inserting-context", "sending-message", "verifying-send", "waiting-for-reply", "saving-reply"]).toContain(step.stage);
+  });
+
+  it("can't be cancelled while the reply is awaited", async () => {
+    const { runner } = rig({
+      keepReply: async () => ({ ok: true, title: "t", outcome: "added" }),
+      statuses: [{ stage: "waiting-for-reply", ...sent, verified: true }, (got) => (got.filter((call) => call.action === CONTEXT_TRANSFER_ACTIONS.status).length < 40 ? { stage: "waiting-for-reply", ...sent, verified: true } : undefined), { stage: "completed", ...sent, verified: true, reply: REPLY }],
+    });
+    runner.start({ workspaceId: "w3", provider: "gemini", prepare: prepared() });
+    for (let i = 0; i < 200 && runner.get(ID)?.stage !== "waiting-for-reply"; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(runner.cancel(ID)).toBe(false);
+    expect(runner.get(ID)?.cancelRefused).toBe(true);
+    expect((await settle(runner)).stage).toBe("completed");
+  });
+
+  it("says the reply wasn't saved, and Try again saves it without sending again", async () => {
+    let attempts = 0;
+    const { runner, calls, push } = rig({
+      keepReply: async () => (++attempts === 1 ? { ok: false, error: "reply-not-saved", detail: "disk full" } : { ok: true, title: "Saved chat", outcome: "added" }),
+      statuses: [{ stage: "completed", ...sent, verified: true, chatUrl: CHAT_URL, reply: REPLY }],
+    });
+    runner.start({ workspaceId: "w3", provider: "gemini", prepare: prepared() });
+    const failed = await settle(runner);
+    expect(failed).toMatchObject({ stage: "failed", error: "reply-not-saved", failedAt: "hubble:saving-reply", detail: "disk full", submitted: true, verified: true });
+    expect(canRetryTransfer(failed)).toBe(true);
+    expect(errorWords("reply-not-saved", "gemini", failed)).toContain("nothing is sent again");
+    push({ stage: "completed", ...sent, verified: true, chatUrl: CHAT_URL, reply: REPLY });
+    expect(runner.retry(ID)).toBe(true);
+    const done = await settle(runner);
+    expect(done).toMatchObject({ stage: "completed", saved: { title: "Saved chat" } });
+    // Chrome is asked with the same id and text: its record is final, so it only answers with the reply.
+    const starts = calls.filter((call) => call.action === CONTEXT_TRANSFER_ACTIONS.start);
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!.args).toEqual(starts[0]!.args);
+  });
+
+  it("names a failed reply as sent, never as unsent", async () => {
+    const { runner } = rig({ keepReply: async () => ({ ok: true, title: "t", outcome: "added" }), statuses: [{ stage: "failed", error: "reply-timeout", failedStage: "waiting-for-reply", ...sent, verified: true }] });
+    runner.start({ workspaceId: "w3", provider: "gemini", prepare: prepared() });
+    const run = await settle(runner);
+    expect(run).toMatchObject({ stage: "failed", error: "reply-timeout", failedAt: "chrome:waiting-for-reply", submitted: true });
+    expect(errorWords(run.error, "gemini", run)).toContain("The message was sent");
+    expect(canRetryTransfer(run)).toBe(true);
+  });
+
+  it("is kept as a conversation at the chat's own address — the person's turn says what was sent, not the carried prompt", () => {
+    const input = replyConversationInput(
+      { provider: "gemini", kind: "project", startedAt: NOW, completedAt: NOW + 5000, summary: { decisions: 2, constraints: 0, tasks: 1, done: 0, questions: 0, conversations: 1, sources: 1, notes: 0, quoted: 3, named: 0, chars: 9000 } },
+      { ...REPLY, chatUrl: CHAT_URL, chatTitle: "Storage adapter plan" },
+      "Hubble desktop"
+    );
+    expect(input).toMatchObject({ provider: "gemini", title: "Storage adapter plan", url: CHAT_URL, method: "page" });
+    expect(input.turns).toHaveLength(2);
+    expect(input.turns[0]).toMatchObject({ role: "user" });
+    expect(input.turns[0]!.text).toContain("Hubble desktop");
+    expect(input.turns[0]!.text).toContain("2 decisions");
+    expect(input.turns[0]!.text).not.toContain(CONTINUATION_INSTRUCTION);
+    expect(input.turns[1]).toEqual({ role: "assistant", text: REPLY.text, at: NOW + 5000 });
+    const chosen = replyConversationInput({ provider: "gemini", kind: "selection", request: "Compare these two adapters", startedAt: NOW }, { ...REPLY }, "Hubble desktop");
+    expect(chosen.url).toBeUndefined();
+    expect(chosen.title).toBe("Hubble desktop — continued in Gemini");
+    expect(chosen.turns[0]!.text.startsWith("Compare these two adapters")).toBe(true);
+  });
+
+  it("takes the reply from Chrome only on a completed run, bounded", () => {
+    expect(readChromeTransferStatus({ transferId: ID, known: true, stage: "reading-reply", submitted: true, verified: true, reply: REPLY }, ID, "gemini")?.reply).toBeUndefined();
+    const status = readChromeTransferStatus({ transferId: ID, known: true, stage: "completed", submitted: true, verified: true, reply: { text: "  hello  ", partial: true }, chatTitle: "A\u0007title", progressChars: 5 }, ID, "gemini");
+    expect(status).toMatchObject({ reply: { text: "hello", partial: true, truncated: false }, chatTitle: "A title", progressChars: 5 });
   });
 });

@@ -19,8 +19,9 @@ import type { Workspace } from "@/lib/workspace/types"
 /**
  * "Continue in Gemini": the whole project carried into a new Gemini chat by
  * Hubble for Chrome — gathered, written as a context-transfer prompt, typed,
- * sent, and confirmed in Gemini's conversation — so the person lands there
- * ready to carry on. Nothing to copy, paste or send by hand.
+ * sent, and confirmed in Gemini's conversation — and Gemini's reply brought
+ * back and saved in the project as a conversation (app-shell's reply keeper).
+ * Nothing to copy, paste or send by hand.
  *
  *     [◆ Continue in Gemini]                        (project header)
  *
@@ -46,6 +47,7 @@ export function useProjectTransfer(workspace: Workspace) {
     contextTransferRunner().start({
       workspaceId: workspace.id,
       provider,
+      kind: "project",
       prepare: prepareProject({
         latest: () => ({ workspace: latest.current.workspace, analysis: latest.current.intelligence }),
         provider,
@@ -83,7 +85,7 @@ export function ContinueInAiStatus({ run }: { run: ContextTransferRun | undefine
   // The step a failed run stopped in (-1: not one of the visible steps); the steps after it never ran.
   const stoppedIn = failed && run.failedAt ? stepIndexOf(run.failedAt.split(":")[1] as ContextTransferRun["stage"]) : -1
   const failedStep = stoppedIn < VISIBLE_STEPS.length ? stoppedIn : -1
-  const cancellable = !terminal && !run.submitted && run.stage !== "sending-message" && run.stage !== "verifying-send"
+  const cancellable = !terminal && !run.submitted && !["sending-message", "verifying-send", "waiting-for-reply", "reading-reply", "saving-reply"].includes(run.stage)
   const where = failedAtWords(run.failedAt, run.provider)
 
   async function copyDiagnostics() {
@@ -115,7 +117,7 @@ export function ContinueInAiStatus({ run }: { run: ContextTransferRun | undefine
         <span className="mt-0.5 shrink-0">{done ? <Check className="size-4 text-success" aria-hidden /> : terminal ? <ProviderMark provider={run.provider} size={16} /> : <Loader2 className="size-4 animate-spin text-muted-foreground" aria-hidden />}</span>
         <div role="status" aria-live="polite" className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className={cn("text-body-sm", failed ? "text-destructive" : "text-foreground")} data-transfer-words>
-            {failed ? errorWords(run.error, run.provider, run) : run.cancelRefused && !terminal ? `Already sent — a sent message can't be taken back. ${stageWords(run.stage, run.provider)}` : stageWords(run.stage, run.provider)}
+            {failed ? errorWords(run.error, run.provider, run) : run.cancelRefused && !terminal ? `Already sent — a sent message can't be taken back. ${stageWords(run.stage, run.provider, run)}` : stageWords(run.stage, run.provider, run)}
           </span>
           {failed && where && (
             <span className="text-meta text-tertiary" data-transfer-failed-at={run.failedAt}>
@@ -124,6 +126,16 @@ export function ContinueInAiStatus({ run }: { run: ContextTransferRun | undefine
             </span>
           )}
           {cancelled && <span className="text-meta text-tertiary">{run.cleared ? `Hubble took its text back out of ${app}'s message box.` : "Nothing reached the AI app."}</span>}
+          {done && run.saved && (
+            <span className="text-meta text-muted-foreground" data-transfer-saved={run.saved.outcome}>
+              {run.saved.outcome === "unchanged" || run.saved.outcome === "kept" ? "Already in this project" : "Saved in this project"} as “{run.saved.title}”
+            </span>
+          )}
+          {run.stage === "reading-reply" && run.replyChars !== undefined && run.replyChars > 0 && (
+            <span className="text-meta text-tertiary" data-transfer-reply-progress>
+              {run.replyChars.toLocaleString()} characters so far
+            </span>
+          )}
           {done && run.summary && (
             <span className="text-meta text-tertiary" data-transfer-summary>
               {[
@@ -146,7 +158,7 @@ export function ContinueInAiStatus({ run }: { run: ContextTransferRun | undefine
           )}
           {(failed || cancelled) && canRetryTransfer(run) && (
             <Button type="button" size="sm" variant="secondary" onClick={() => runner.retry(run.id)} data-transfer-retry>
-              <RotateCcw /> {run.submitted ? "Check again" : "Try again"}
+              <RotateCcw /> {run.submitted && !run.verified ? "Check again" : "Try again"}
             </Button>
           )}
           {done && (
@@ -163,7 +175,7 @@ export function ContinueInAiStatus({ run }: { run: ContextTransferRun | undefine
       </div>
 
       {!cancelled && (
-        <ol className="grid grid-cols-7 gap-1" aria-label="Steps">
+        <ol className="grid grid-cols-9 gap-1" aria-label="Steps">
           {VISIBLE_STEPS.map((step, index) => {
             const state = done ? "done" : failed ? (failedStep === -1 ? "todo" : index < failedStep ? "done" : index === failedStep ? "failed" : "todo") : index < at ? "done" : index === at && !terminal ? "current" : "todo"
             return (

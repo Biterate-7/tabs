@@ -98,6 +98,9 @@ import { useDesktopImport } from "@/hooks/use-desktop-import"
 import { useIsDesktop } from "@/hooks/use-is-desktop"
 import { desktopImport, desktopLink } from "@/lib/platform"
 import { flushDurableStorage } from "@/lib/platform/durable-storage"
+import { setContextTransferReplyKeeper } from "@/hooks/use-context-transfer"
+import { replyConversationInput } from "@/lib/context-transfer/reply"
+import type { KeepReply } from "@/lib/context-transfer/runner"
 import { ExtensionPairDialog } from "@/components/extension-link/extension-pair-dialog"
 import { outcomeFromIngestion, type DesktopConversationRequest, type DesktopImportRequest, type DesktopTabsRequest } from "@/lib/desktop/import-protocol"
 import { createSession } from "@/lib/sessions/model"
@@ -1439,6 +1442,25 @@ export function AppShell() {
     toast.success(words, { description: `${title}${truncated ? " · very long, so only the first part was kept" : ""}` })
     return { ok: true, outcome, title }
   }
+
+  /**
+   * Continue in <AI app>: the app's reply, kept in the project the run carried — one conversation, through the same
+   * save as a chat saved from Chrome, and on disk before the run says so.
+   */
+  const keepTransferReply: KeepReply = async (run, reply) => {
+    if (!storeRef.current?.workspaces.some((workspace) => workspace.id === run.workspaceId)) return { ok: false, error: "reply-not-saved", detail: "The project is gone" }
+    const input = replyConversationInput(run, reply, workspaceNamed(run.workspaceId))
+    const summary = await saveConversations(run.workspaceId, [input])
+    if (summary.failed > 0) return { ok: false, error: "reply-not-saved", detail: "Hubble couldn't keep the reply's text on this device" }
+    if ((summary.added > 0 || summary.updated > 0) && !(await flushDurableStorage())) return { ok: false, error: "reply-not-saved", detail: "Hubble couldn't confirm the reply was written to disk" }
+    const outcome = summary.added > 0 ? "added" : summary.updated > 0 ? "updated" : summary.kept > 0 ? "kept" : "unchanged"
+    const title = summary.titles[0] || input.title
+    return { ok: true, title, outcome }
+  }
+  useEffect(() => {
+    setContextTransferReplyKeeper(keepTransferReply)
+    return () => setContextTransferReplyKeeper(null)
+  })
 
   async function handleSaveNote(workspaceId: string, draft: NoteDraft): Promise<NoteSaveResult> {
     const latest = storeRef.current

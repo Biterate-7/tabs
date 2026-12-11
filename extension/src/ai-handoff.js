@@ -413,6 +413,21 @@ export function createHandoffRunner(deps) {
   }
 
   /**
+   * Watches the reply to a prompt someone else already sent — the context
+   * transfer (context-transfer.js), once it saw its message in the
+   * conversation. Never sends: it only reads, in `tabId` or the chat at
+   * `chatUrl`. Answers at once; `status` follows it like any run.
+   */
+  async function adopt({ handoffId: id, provider, text, tabId, chatUrl } = {}) {
+    if (!ID.test(id || "") || !TRANSFER_PROVIDERS[provider] || typeof text !== "string" || !text.trim()) return view(id, undefined);
+    if (active.has(id)) return view(id, await record(id));
+    await save(id, { provider, prompt: text, submitted: true, submittedAt: deps.now(), tabId: Number.isInteger(tabId) ? tabId : undefined, chatUrl: chatUrl || undefined, reply: undefined, error: undefined, detail: undefined, typed: false });
+    void own(id, () => reread(id, provider, text, { tabId, chatUrl }, undefined));
+    deps.log("ai-handoff-adopt", { handoffId: id, provider });
+    return view(id, await record(id));
+  }
+
+  /**
    * Where a run is. A run this worker lost (Chrome stopped it mid-watch) is
    * picked up again here when its prompt was sent — the reply is read, nothing is sent.
    */
@@ -427,5 +442,5 @@ export function createHandoffRunner(deps) {
     return view(id, await record(id));
   }
 
-  return { start, status, isActive: (id) => active.has(id) };
+  return { start, status, adopt, isActive: (id) => active.has(id) };
 }

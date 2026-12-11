@@ -257,8 +257,14 @@ sent once). Nothing was tried in a signed-in account.
 
 On a project's page, **Continue in Gemini** writes the project up as a
 context-transfer prompt, and Hubble for Chrome opens Gemini, types it, sends
-it, and confirms it in Gemini's conversation. The person lands in Gemini with
-the project's context already sent. Nothing is copied or pasted by hand.
+it, and confirms it in Gemini's conversation. It then waits for Gemini's
+answer and brings it back: Hubble saves the chat into the project as a Gemini
+conversation, at the chat's own address. Nothing is copied or pasted by hand.
+
+In Hubble Desktop, **Use in AI** with Gemini and no saved conversation chosen
+runs the same transfer with the dialog's message (`kind: "selection"`), instead
+of copy & open. With a saved conversation chosen it is still the AI Extensions
+handoff, which keeps the reply under that conversation.
 
 ```
 Hubble (project page)                          link / page bridge      Hubble for Chrome                       Gemini tab
@@ -274,8 +280,11 @@ ContinueInAiButton → contextTransferRunner (one per app)
                                                                                  → sending-message (send pressed, box emptied)
                                                                                verify: read the conversation until the
                                                                                  prompt is a user turn ─────────────────► .query-text
-  get_context_transfer (every 1 s) ◄── stage, submitted, verified, chat address, trace
-  completed           only when Chrome saw the message in the conversation
+                                                                               waiting-for-reply → reading-reply:
+                                                                                 ai-handoff.js adopt (reads, never sends)
+  get_context_transfer (every 1 s) ◄── stage, submitted, verified, chat address, trace; reply when completed
+  saving-reply        keepReply → app-shell saveConversations (lib/context-transfer/reply.ts builds the input)
+  completed           only when the message was seen AND the reply is saved in the project
 ```
 
 | Piece | Where |
@@ -283,6 +292,7 @@ ContinueInAiButton → contextTransferRunner (one per app)
 | The prompt (instruction first, word for word; sections 1–11; the person's own decisions, tasks and questions only; within the app's message bound) | `src/lib/context-transfer/prompt.ts` |
 | Collecting (content store, this project's analysis, the bounded wait) | `src/lib/context-transfer/collect.ts` |
 | The run: stages, cancel, Try again as the same run, quiet timeout | `src/lib/context-transfer/runner.ts`, `src/hooks/use-context-transfer.ts` |
+| The reply as a project conversation (the person's turn says what was sent, never the carried prompt) | `src/lib/context-transfer/reply.ts`; saved by `keepTransferReply` in `app-shell.tsx` |
 | The wire, re-reading every answer ("completed" without `verified` becomes `send-not-verified`) | `src/lib/context-transfer/wire.ts` |
 | Words for every stage and reason | `src/lib/context-transfer/words.ts` |
 | UI: header button + one status strip (steps, Cancel, Try again / Check again, Show in Chrome, Diagnostics) | `src/components/project/continue-in-ai.tsx` in `project-home.tsx` |
@@ -291,6 +301,7 @@ ContinueInAiButton → contextTransferRunner (one per app)
 
 **Never sent twice.** Each run has one id, used by Hubble, the link and
 Chrome. Try again is that same run:
+- A message that was seen in the conversation only has its reply read (or saved) again.
 - A message that was sent is only checked again.
 - Text that was typed but not sent gets its send pressed.
 - Text is typed afresh only when nothing was typed.
@@ -306,6 +317,7 @@ plus a reason code. The codes are:
 - `permission-denied`, `sign-in-required`, `provider-check`, `provider-not-loaded`
 - `no-composer`, `not-inserted`, `composer-has-draft`, `not-submitted`
 - `send-not-verified`, `tab-closed`, `navigated-away`, `interrupted`
+- after sending: `no-reply`, `reply-timeout`, `reply-unreadable`, `stopped`, `provider-error`, `rate-limited`, `reply-not-saved` — all say the message was sent
 
 Logs carry ids and codes, never prompt text. Look for `[Hubble] context-transfer-*` in the app console and the extension's service worker.
 
