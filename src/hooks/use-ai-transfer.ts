@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { bytesToBase64, detectTransferSupport, sendTransfer } from "@/lib/ai-transfer/client"
 import { newOpId } from "@/lib/ai-transfer/protocol"
+import { recordContextTransmission } from "@/lib/context-activity/recorder"
 import { getFile } from "@/lib/resources/content-store"
 import type { TransferPackage, TransferMode } from "@/lib/ai-transfer/package"
 import type { NotAttached, TransferError, TransferFile, TransferResult, TransferState } from "@/lib/ai-transfer/protocol"
 import type { TransferSupport } from "@/lib/ai-transfer/client"
+import type { KnowledgeItemRef } from "@/lib/memory/items"
 import type { AiProviderId } from "@/lib/providers/registry"
 
 /**
@@ -38,6 +40,8 @@ export type TransferInput = {
   draft: string | null
   /** The plan again, with these files' originals treated as missing. */
   replan: (missing: ReadonlySet<string>) => TransferPackage
+  /** The items the message carries and what the person asked: kept as their Context Activity (lib/context-activity). */
+  activity?: { items: readonly KnowledgeItemRef[]; request?: string }
 }
 
 function fingerprint(input: TransferInput, plan: TransferPackage): string {
@@ -70,6 +74,8 @@ export function useAiTransfer(open: boolean) {
       return next
     }
     setRun({ status: "running", state: "preparing" })
+    type Change = { status: "pending" | "sent" | "prepared" | "failed"; error?: string; detail?: string; files?: string[] }
+    let record: ((change: Change, sentText?: string) => void) | null = null
     try {
       // The originals, from this device. A missing one goes as text instead (re-planned), never named as attached.
       let plan = input.plan
@@ -99,6 +105,28 @@ export function useAiTransfer(open: boolean) {
       const print = fingerprint(input, plan)
       const opId = last.current?.fingerprint === print ? last.current.opId : newOpId()
       last.current = { opId, fingerprint: print }
+      const message = input.draft ?? plan.text
+      // The same operation id is the same record: a retry, or a press after success, never adds a second one.
+      record = (change, sentText = message) => {
+        if (!input.activity || input.activity.items.length === 0) return
+        recordContextTransmission(
+          input.workspaceId,
+          {
+            id: opId,
+            channel: "browser",
+            provider: input.provider,
+            scope: "selection",
+            items: input.activity.items,
+            chars: sentText.length,
+            ...(input.activity.request?.trim() ? { request: input.activity.request.trim() } : {}),
+            ...(files.length > 0 ? { files: files.map((file) => file.name) } : {}),
+            ...change,
+          },
+          sentText
+        )
+      }
+      record({ status: "pending" })
+      const settle = record
       const result = await sendTransfer(
         {
           opId,
@@ -110,10 +138,18 @@ export function useAiTransfer(open: boolean) {
         },
         (state) => setRun({ status: "running", state })
       )
-      if (result.ok) return finish({ status: "done", result })
+      if (result.ok) {
+        // Sent only when Hubble for Chrome saw the app take it; otherwise it is in the app's box for the person to send.
+        const typed = result.usedFallback && input.draft === null && plan.fallbackText ? plan.fallbackText : message
+        const shown = { files: result.attached }
+        settle(result.state === "submitted" ? { status: "sent", ...shown } : { status: "prepared", ...shown, ...(result.submitProblem ? { error: "not-submitted", detail: result.submitProblem } : {}) }, typed)
+        return finish({ status: "done", result })
+      }
+      settle({ status: "failed", error: result.error, ...(result.detail ? { detail: result.detail } : {}) })
       // "Already running" is the same transfer still going: keep the id, so a later try picks up its answer.
       return finish({ status: "failed", error: result.error, ...(result.notAttached ? { notAttached: result.notAttached } : {}) })
     } catch {
+      record?.({ status: "failed", error: "failed" })
       return finish({ status: "failed", error: "failed" })
     }
   }, [])

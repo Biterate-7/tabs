@@ -14,6 +14,8 @@ import { useAiTransfer } from "@/hooks/use-ai-transfer"
 import { useAiExtensionRunner, useLiveRun } from "@/hooks/use-ai-extensions"
 import { useProjectContents } from "@/hooks/use-project-contents"
 import { contextTransferRunner, useContextTransfer } from "@/hooks/use-context-transfer"
+import { recordContextTransmission } from "@/lib/context-activity/recorder"
+import { newCopyTransmissionId } from "@/lib/context-activity/store"
 import { ContinueInAiStatus } from "@/components/project/continue-in-ai"
 import { CONTEXT_TRANSFER_PROVIDERS } from "@/lib/context-transfer/collect"
 import { TERMINAL_TRANSFER_STAGES } from "@/lib/context-transfer/runner"
@@ -284,11 +286,26 @@ export function ReuseDialog({
     }
   }
 
+  // Copy & open pressed again for the same message and app is the same copy, never a second record.
+  const lastCopy = useRef<{ print: string; id: string } | null>(null)
+
+  /**
+   * Copy & open, kept as Context Activity: copied, never "sent" — Hubble can't see whether it was pasted.
+   */
+  function recordCopy() {
+    if (refs.length === 0) return
+    const print = JSON.stringify([provider, text])
+    const id = lastCopy.current?.print === print ? lastCopy.current.id : newCopyTransmissionId()
+    lastCopy.current = { print, id }
+    recordContextTransmission(workspace.id, { id, channel: "copy", provider, scope: "selection", items: refs, status: "copied", chars: text.length, ...(request.trim() ? { request: request.trim() } : {}) }, text)
+  }
+
   /** Without Hubble for Chrome: copy the message (files as text), then open the app for the person to paste. */
   async function copyAndOpen() {
     if (!(await writeClipboard(text))) return
     setCopy({ status: "copied", opened: provider })
     onCopied?.({ items: refs.length, chars: text.length })
+    recordCopy()
     await openExternal(AI_PROVIDERS[provider].homeUrl).catch(() => undefined)
   }
 
@@ -300,6 +317,7 @@ export function ReuseDialog({
       plan,
       draft,
       replan: (missing) => packageTransfer({ ...packageInput, unavailableOriginals: missing }),
+      activity: { items: refs, request },
     })
     if (outcome.status === "done") onTransferred?.({ items: refs.length, provider, sent: outcome.result.state === "submitted" })
   }

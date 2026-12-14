@@ -10,11 +10,14 @@ import { captureLine, ConversationView } from "./conversation-view"
 import { RichText } from "@/components/rich-text/rich-text"
 import { ProviderBadge } from "./provider-mark"
 import { useMemoryActions } from "./memory-actions"
+import { ContextActivity } from "@/components/conversations/context-activity"
+import { openExternal } from "@/lib/platform"
 import { getContent } from "@/lib/resources/content-store"
 import { openTab } from "@/lib/browser/open-tab"
 import { NOTE_KIND_LABEL } from "@/lib/memory/items"
 import type { ProjectNote } from "@/lib/notes/notes"
 import type { ResourceContent } from "@/lib/resources/types"
+import type { Workspace } from "@/lib/workspace/types"
 
 const ORIGIN_WORDS: Record<ProjectNote["origin"], string> = {
   manual: "Written in Hubble",
@@ -32,6 +35,7 @@ const ORIGIN_WORDS: Record<ProjectNote["origin"], string> = {
 export function NoteDialog({
   note,
   workspaceId,
+  workspace,
   onOpenChange,
   onUpdate,
   onSaveText,
@@ -41,6 +45,8 @@ export function NoteDialog({
 }: {
   note: ProjectNote | null
   workspaceId: string
+  /** The project it is in: its Context Activity (where this note has been sent) is shown with it. */
+  workspace?: Workspace
   onOpenChange: (open: boolean) => void
   onUpdate: (note: ProjectNote, patch: { title?: string; tags?: string[] }) => void
   /** A note's or excerpt's new words. Resolves false when they could not be kept. */
@@ -166,6 +172,10 @@ export function NoteDialog({
             </>
           )}
         </section>
+
+        {workspace && (
+          <ContextActivity workspace={workspace} item={{ kind: "note", noteId: note.id }} noun={note.kind === "conversation" ? "conversation" : "note"} onOpenUrl={(url) => void openExternal(url).catch(() => undefined)} />
+        )}
 
         {message && (
           <p role="status" className="text-body-sm text-muted-foreground">

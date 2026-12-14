@@ -2,6 +2,7 @@ import type { Tab } from "@/lib/tabs/types";
 import type { Section } from "@/lib/sections/types";
 import type { ProjectNote } from "@/lib/notes/notes";
 import type { AiExtension } from "@/lib/ai-extensions/types";
+import type { ContextTransmission } from "@/lib/context-activity/types";
 
 export type Group = {
   id: string;
@@ -46,6 +47,13 @@ export type Workspace = {
    * (src/lib/ai-extensions). Device-local like notes. Absent until the first one.
    */
   aiExtensions?: AiExtension[];
+  /**
+   * Context Activity: each time this project's context was sent to another
+   * AI app (Continue in <app>, Use in AI), where it went and what became of
+   * it — the text that went is in the content store under the record's id
+   * (src/lib/context-activity). Device-local like notes. Absent until the first one.
+   */
+  contextTransmissions?: ContextTransmission[];
   createdAt: number;
   updatedAt: number;
 };

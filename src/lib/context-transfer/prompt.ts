@@ -3,7 +3,7 @@ import { cleanBody, cleanLine } from "@/lib/conversations/clean";
 import { contentHash } from "@/lib/conversations/hash";
 import { reconstructContext } from "@/lib/conversations/intelligence/reconstruct";
 import { buildMemoryBundle, BUNDLE_LIMITS } from "@/lib/memory/bundle";
-import { KNOWLEDGE_TYPE_LABEL, knowledgeItemsOf } from "@/lib/memory/items";
+import { KNOWLEDGE_TYPE_LABEL, knowledgeItemsOf, refKey } from "@/lib/memory/items";
 import { AI_PROVIDERS, aiProviderName } from "@/lib/providers/registry";
 import { scrubSecretShapes } from "@/lib/secret-shapes";
 import type { ConversationIndex, ConversationRecord, Fact } from "@/lib/conversations/intelligence/types";
@@ -104,6 +104,11 @@ export type ContextTransferPrompt = {
   };
   /** Items whose text was quoted. */
   sources: KnowledgeItemRef[];
+  /**
+   * Every item the message drew on: those quoted, then the saved conversations whose decisions, tasks, findings or
+   * questions it lists (lib/context-activity keeps the send under each of them).
+   */
+  items?: KnowledgeItemRef[];
   promptHash: string;
 };
 
@@ -347,6 +352,17 @@ function finish(text: string, limit: number, picture: Picture, items: readonly K
       named: bundle ? bundle.items.filter((item) => item.status === "titled").length : items.length,
     },
     sources: quoted.map((item) => item.ref),
+    items: drawnOn(quoted.map((item) => item.ref), picture),
     promptHash: contentHash({ text }),
   };
+}
+
+/** The quoted items, then each saved conversation whose own facts the message lists — each once. */
+function drawnOn(quoted: readonly KnowledgeItemRef[], picture: Picture): KnowledgeItemRef[] {
+  const out = new Map<string, KnowledgeItemRef>();
+  for (const ref of quoted) out.set(refKey(ref), ref);
+  for (const list of [picture.decisions, picture.constraints, picture.tasks, picture.done, picture.questions, picture.findings]) {
+    for (const { record } of list) if (!record.extension && !out.has(refKey(record.ref))) out.set(refKey(record.ref), record.ref);
+  }
+  return [...out.values()];
 }

@@ -6,7 +6,8 @@ import { ReuseDialog } from "./reuse-dialog"
 import { composeFileNote } from "@/lib/files/note"
 import { putContent, putFile, resetContentStoreForTests } from "@/lib/resources/content-store"
 import type { ProjectNote } from "@/lib/notes/notes"
-import type { Workspace } from "@/lib/workspace/types"
+import { resetContextActivityRecorder, setContextActivityAccess } from "@/lib/context-activity/recorder"
+import type { Workspace, WorkspaceStore } from "@/lib/workspace/types"
 
 /**
  * The Use in AI dialog end to end in the page, with a stand-in for Hubble
@@ -337,5 +338,81 @@ describe("Use in AI in Hubble Desktop, with Hubble for Chrome paired", () => {
     const { dialog } = renderDialog({ workspace: withChat, initialRefs: [{ kind: "source", tabId: "t-chat" }] })
     expect(await dialog.findByText(/Connect Hubble for Chrome/)).toBeTruthy()
     expect(dialog.getByRole("button", { name: /Copy & open/ })).toBeTruthy()
+  })
+})
+
+describe("Use in AI keeps each send as Context Activity", () => {
+  let store: WorkspaceStore
+  const kept = new Map<string, string | undefined>()
+  beforeEach(() => {
+    store = { version: 1, currentId: "w", workspaces: [workspace] }
+    kept.clear()
+    setContextActivityAccess({ update: (change) => (store = change(store)), putContent: async (_w, id, content) => void kept.set(id, content.text) })
+  })
+  afterEach(() => resetContextActivityRecorder())
+  const records = () => store.workspaces[0]!.contextTransmissions ?? []
+
+  describe("through Hubble for Chrome", () => {
+    beforeEach(installExtension)
+
+    it("a send the app took is one record, sent, under the item, with the exact text that went", async () => {
+      answer = () => ({ ok: true, state: "submitted", attached: [], notAttached: [], usedFallback: false, reusedTab: true })
+      const user = userEvent.setup()
+      const { dialog } = renderDialog()
+      await user.click(await dialog.findByRole("radio", { name: "Send automatically" }))
+      await user.type(dialog.getByLabelText("Instructions"), "Quiz me")
+      await user.click(await dialog.findByRole("button", { name: "Send to ChatGPT" }))
+      expect(await dialog.findByText("Sent in ChatGPT.")).toBeTruthy()
+      expect(records()).toHaveLength(1)
+      expect(records()[0]).toMatchObject({ id: seen[0]!.payload.opId, channel: "browser", provider: "chatgpt", status: "sent", items: [{ kind: "note", noteId: lecture.id }], request: "Quiz me" })
+      expect(kept.get(records()[0]!.id)).toBe(seen[0]!.payload.text)
+    })
+
+    it("prepared, not sent: says so, and names the file the app showed attached", async () => {
+      const user = userEvent.setup()
+      const { dialog } = renderDialog()
+      await user.click(await dialog.findByRole("button", { name: "Open in ChatGPT" }))
+      expect(await dialog.findByText(/Ready in ChatGPT/)).toBeTruthy()
+      expect(records()[0]).toMatchObject({ status: "prepared", files: ["Lecture 4.pdf"] })
+      expect(records()[0]!.sentAt).toBeUndefined()
+    })
+
+    it("a failure is recorded as not sent, and Try again brings the same record up to date — never a second", async () => {
+      let calls = 0
+      answer = () => (++calls === 1 ? { ok: false, error: "composer-has-draft" } : { ok: true, state: "submitted", attached: [], notAttached: [], usedFallback: false, reusedTab: false })
+      const user = userEvent.setup()
+      const { dialog } = renderDialog()
+      await user.click(await dialog.findByRole("radio", { name: "Send automatically" }))
+      await user.click(await dialog.findByRole("button", { name: "Send to ChatGPT" }))
+      expect(await dialog.findByText(/already has text you haven't sent/)).toBeTruthy()
+      expect(records()).toHaveLength(1)
+      expect(records()[0]).toMatchObject({ status: "failed", error: "composer-has-draft" })
+      await user.click(dialog.getByRole("button", { name: "Try again" }))
+      expect(await dialog.findByText("Sent in ChatGPT.")).toBeTruthy()
+      expect(records()).toHaveLength(1)
+      expect(records()[0]).toMatchObject({ status: "sent", attempts: 2 })
+    })
+
+    it("keeps the all-text message when that is what was typed instead of the file", async () => {
+      answer = () => ({ ok: true, state: "ready-for-review", attached: [], notAttached: [{ name: "Lecture 4.pdf", reason: "no" }], usedFallback: true, reusedTab: false })
+      const user = userEvent.setup()
+      const { dialog } = renderDialog()
+      await user.click(await dialog.findByRole("button", { name: "Open in ChatGPT" }))
+      await dialog.findByText(/the files' text was put in the message instead/)
+      expect(kept.get(records()[0]!.id)).toBe(seen[0]!.payload.fallbackText)
+      expect(records()[0]!.files).toBeUndefined()
+    })
+  })
+
+  it("Copy & open is kept as copied — never sent — and pressing it again for the same message is the same record", async () => {
+    const user = userEvent.setup()
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true })
+    const { dialog } = renderDialog()
+    const action = await dialog.findByRole("button", { name: "Copy & open ChatGPT" }, { timeout: 3000 })
+    await user.click(action)
+    await user.click(action)
+    expect(records()).toHaveLength(1)
+    expect(records()[0]).toMatchObject({ channel: "copy", status: "copied", provider: "chatgpt" })
+    expect(records()[0]!.id).toMatch(/^cpy_/)
   })
 })
