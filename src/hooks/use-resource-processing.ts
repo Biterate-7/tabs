@@ -86,9 +86,19 @@ export function waitsForChrome(resource: TabResource | undefined): boolean {
   return resource?.kind === "youtube" && resource.status === "partial" && (resource.error?.code === "needs_extension" || resource.error?.code === "needs_access")
 }
 
-/** Every project's item ids — its tabs and its notes — what content may be kept for. */
+/** Every project's item ids — its tabs, notes, AI Extensions and context sent — what content may be kept for. */
 function presentTabs(store: WorkspaceStore): Map<string, Set<string>> {
-  return new Map(store.workspaces.map((workspace) => [workspace.id, new Set([...workspace.tabs.map((tab) => tab.id), ...(workspace.notes ?? []).map((note) => note.id), ...(workspace.aiExtensions ?? []).map((extension) => extension.id)])]))
+  return new Map(
+    store.workspaces.map((workspace) => [
+      workspace.id,
+      new Set([
+        ...workspace.tabs.map((tab) => tab.id),
+        ...(workspace.notes ?? []).map((note) => note.id),
+        ...(workspace.aiExtensions ?? []).map((extension) => extension.id),
+        ...(workspace.contextTransmissions ?? []).map((transmission) => transmission.id),
+      ]),
+    ])
+  )
 }
 
 export type ResourceActions = {

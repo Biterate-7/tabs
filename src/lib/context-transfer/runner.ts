@@ -1,5 +1,6 @@
 import { transportDetailOf, transportErrorOf } from "@/lib/ai-extensions/handoff";
 import { CONTEXT_TRANSFER_ACTIONS, readChromeTransferStatus, TRANSFER_DETAIL_CHARS, TRANSFER_TRACE_KEPT } from "./wire";
+import type { KnowledgeItemRef } from "@/lib/memory/items";
 import type { AiProviderId } from "@/lib/providers/registry";
 import type { ContextTransferPrompt } from "./prompt";
 import type { ChromeTransferReply, ChromeTransferStage, ChromeTransferStatus } from "./wire";
@@ -102,6 +103,11 @@ export type TransferRunnerDeps = {
   sleep: (ms: number) => Promise<void>;
   newId?: () => string;
   log?: (event: string, data: Record<string, unknown>) => void;
+  /**
+   * Told of every change to a run once its message exists (from the end of generating-prompt on), with the message and
+   * the items it drew on — lib/context-activity keeps it as the project's Context Activity. Never throws into the run.
+   */
+  record?: (run: ContextTransferRun, sent: { text: string; items: KnowledgeItemRef[] }) => void;
 };
 
 export const TRANSFER_RUNNER_TIMING = {
@@ -123,7 +129,7 @@ export type ContextTransferRunner = ReturnType<typeof createContextTransferRunne
 export function createContextTransferRunner(deps: TransferRunnerDeps) {
   const runs = new Map<string, ContextTransferRun>();
   /** The prompt and how to make it, kept for Try again (never stored, never logged). */
-  const work = new Map<string, { prepare: Prepare; text?: string }>();
+  const work = new Map<string, { prepare: Prepare; text?: string; items?: KnowledgeItemRef[] }>();
   const driving = new Set<string>();
   /** Runs whose start Chrome has answered: from then on, a cancel goes to Chrome. */
   const started = new Set<string>();
@@ -145,6 +151,14 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
     const next: ContextTransferRun = { ...before, ...change, trace: trace.slice(-TRANSFER_TRACE_KEPT * 2), updatedAt: now };
     for (const key of Object.keys(change) as (keyof ContextTransferRun)[]) if (change[key] === undefined) delete next[key];
     runs.set(id, next);
+    const job = work.get(id);
+    if (deps.record && job?.text !== undefined) {
+      try {
+        deps.record(next, { text: job.text, items: job.items ?? [] });
+      } catch (error) {
+        log("context-transfer-record-failed", { id, detail: error instanceof Error ? error.message : "unknown" });
+      }
+    }
     if (change.stage && change.stage !== before.stage) log("context-transfer-stage", { id, stage: change.stage, ...(change.error ? { error: change.error } : {}) });
     notify();
   }
@@ -280,6 +294,7 @@ export function createContextTransferRunner(deps: TransferRunnerDeps) {
         if (!prompt.text.trim()) return fail(id, "nothing-to-transfer", "hubble:generating-prompt");
         if (prompt.overLimit) return fail(id, "over-limit", "hubble:generating-prompt", `${prompt.text.length.toLocaleString("en")} characters, over the ${prompt.limit.toLocaleString("en")} Hubble puts into one message`);
         job.text = prompt.text;
+        job.items = prompt.items ?? prompt.sources;
         patch(id, { summary: { ...prompt.counts, chars: prompt.text.length } });
         log("context-transfer-prompt", { id, chars: prompt.text.length, decisions: prompt.counts.decisions, tasks: prompt.counts.tasks, quoted: prompt.counts.quoted });
       }

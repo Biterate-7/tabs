@@ -641,6 +641,7 @@ export function ProjectHome(props: ProjectHomeProps) {
         <SourceDetailsDialog
           tab={detailTab}
           workspaceId={workspace.id}
+          workspace={workspace}
           focusRename={details?.rename}
           onOpenChange={(open) => !open && setDetails(null)}
           onRename={(tab, title) => props.onRenameSource(tab.id, title)}
@@ -692,6 +693,7 @@ export function ProjectHome(props: ProjectHomeProps) {
         <NoteDialog
           note={detailNote}
           workspaceId={workspace.id}
+          workspace={workspace}
           onOpenChange={(open) => !open && setOpenNote(null)}
           onUpdate={(note, patch) => props.notes.update(note.id, patch)}
           onSaveText={(note, text) => props.notes.saveText(note.id, text)}

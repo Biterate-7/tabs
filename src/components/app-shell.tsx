@@ -99,6 +99,8 @@ import { useIsDesktop } from "@/hooks/use-is-desktop"
 import { desktopImport, desktopLink } from "@/lib/platform"
 import { flushDurableStorage } from "@/lib/platform/durable-storage"
 import { setContextTransferReplyKeeper } from "@/hooks/use-context-transfer"
+import { setContextActivityAccess } from "@/lib/context-activity/recorder"
+import { pruneOrphanedTransmissions } from "@/lib/context-activity/store"
 import { replyConversationInput } from "@/lib/context-transfer/reply"
 import type { KeepReply } from "@/lib/context-transfer/runner"
 import { ExtensionPairDialog } from "@/components/extension-link/extension-pair-dialog"
@@ -1241,15 +1243,22 @@ export function AppShell() {
   }
 
   /** Removes sources from a project. The page or file itself is untouched: only Hubble's reference goes. */
-  /** A conversation removed for good takes its AI Extensions (and their text) with it. */
+  /**
+   * A conversation removed for good takes its AI Extensions (and their text) with it, and so do the context sends
+   * that carried nothing the project still has (lib/context-activity).
+   */
   function forgetExtensionsOf(workspaceId: string, parents: KnowledgeItemRef[]) {
     const latest = storeRef.current
     const workspace = latest?.workspaces.find((entry) => entry.id === workspaceId)
     if (!latest || !workspace) return
+    const now = createTimestamp()
     const ids = extensionIdsOfParents(workspace, parents)
-    if (ids.length === 0) return
-    persist(removeAiExtensions(latest, workspaceId, ids, createTimestamp()))
-    void deleteContent(workspaceId, ids).catch(() => undefined)
+    const withoutExtensions = ids.length > 0 ? removeAiExtensions(latest, workspaceId, ids, now) : latest
+    const pruned = pruneOrphanedTransmissions(withoutExtensions, workspaceId, now)
+    const gone = [...ids, ...pruned.removed]
+    if (gone.length === 0) return
+    persist(pruned.store)
+    void deleteContent(workspaceId, gone).catch(() => undefined)
   }
 
   function handleRemoveSources(workspaceId: string, tabIds: string[]) {
@@ -1460,6 +1469,22 @@ export function AppShell() {
   useEffect(() => {
     setContextTransferReplyKeeper(keepTransferReply)
     return () => setContextTransferReplyKeeper(null)
+  })
+
+  // Context Activity: every send of a project's context is written into the latest committed store as its run goes
+  // (lib/context-activity), its text into the content store, and made durable once it settles.
+  useEffect(() => {
+    setContextActivityAccess({
+      update: (change) => {
+        const latest = storeRef.current
+        if (!latest) return
+        const next = change(latest)
+        if (next !== latest) persist(next)
+      },
+      putContent: (workspaceId, id, content) => putContent(workspaceId, id, content),
+      flush: () => flushDurableStorage(),
+    })
+    return () => setContextActivityAccess(null)
   })
 
   async function handleSaveNote(workspaceId: string, draft: NoteDraft): Promise<NoteSaveResult> {

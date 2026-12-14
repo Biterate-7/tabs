@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react"
 import { sendBrowserCommand } from "@/lib/browser/bridge"
+import { recordContextTransmission, transferWriteOf } from "@/lib/context-activity/recorder"
 import { createContextTransferRunner } from "@/lib/context-transfer/runner"
 import { desktopExtensionLink } from "@/lib/platform/desktop"
 import { isDesktop } from "@/lib/platform/detect"
@@ -44,6 +45,8 @@ export function contextTransferRunner(): ContextTransferRunner {
     // One line per event, keyed by the run's id — the same id Hubble for Chrome logs as `transferId` (its service
     // worker console) and the link logs as `handoffId`, so one transfer can be followed across all three.
     log: (event, data) => console.info(`[Hubble] ${event}`, data),
+    // Each change to a run whose message exists is kept as the project's Context Activity (lib/context-activity).
+    record: (run, sent) => recordContextTransmission(run.workspaceId, transferWriteOf(run, sent), sent.text),
   })
   return shared
 }

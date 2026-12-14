@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { ArrowLeft, Check, ChevronRight, ClipboardCopy, ExternalLink, Loader2, RotateCcw, Trash2 } from "lucide-react"
+import { ArrowLeft, Check, ClipboardCopy, ExternalLink, RotateCcw, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { RichText } from "@/components/rich-text/rich-text"
 import { ProviderMark } from "@/components/memory/provider-mark"
@@ -11,7 +11,7 @@ import { useProjectContents } from "@/hooks/use-project-contents"
 import { requestOf } from "@/lib/ai-extensions/prompt"
 import { extensionRecordId } from "@/lib/ai-extensions/records"
 import { extensionText } from "@/lib/ai-extensions/store"
-import { canRetry, errorWords, failedAtWords, FOCUS_LABEL, handoffStepWords, LIFECYCLE, stageWords } from "@/lib/ai-extensions/words"
+import { canRetry, errorWords, failedAtWords, FOCUS_LABEL, LIFECYCLE, stageWords } from "@/lib/ai-extensions/words"
 import { aiProviderName } from "@/lib/providers/registry"
 import { formatRelativeTime } from "@/lib/time-format"
 import { cn } from "@/lib/utils"
@@ -23,59 +23,6 @@ import type { Workspace } from "@/lib/workspace/types"
 /** "Claude Extension 02": the app, and its place among this conversation's extensions. */
 export function extensionName(extension: Pick<AiExtension, "provider">, number: number): string {
   return `${aiProviderName(extension.provider)} Extension ${String(number).padStart(2, "0")}`
-}
-
-function StatusLine({ extension, now }: { extension: AiExtension; now: number }) {
-  const live = useLiveRun(extension.id)
-  const stage = live?.stage ?? extension.stage
-  const working = stage !== "completed" && stage !== "failed" && stage !== "interrupted"
-  // Chrome's own step says more than Hubble's stage while it runs (above all: that Chrome is waiting for the person).
-  const words = (working ? handoffStepWords(live?.handoff, extension.provider) : undefined) ?? stageWords(stage, extension.provider)
-  return (
-    <span className={cn("flex items-center gap-1.5 text-meta", stage === "failed" || stage === "interrupted" ? "text-warning" : "text-tertiary")} data-extension-stage={stage}>
-      {working && <Loader2 aria-hidden className="size-3 animate-spin" />}
-      <span>
-        {words}
-        {working && live?.progressChars ? ` · ${live.progressChars.toLocaleString()} characters so far` : ""}
-        {stage === "completed" && extension.completedAt ? ` · ${(formatRelativeTime(extension.completedAt, now) ?? "").replace(/^Just now$/, "just now")}` : ""}
-      </span>
-    </span>
-  )
-}
-
-/**
- * The conversation's AI Extensions: each a continuation of it in another AI
- * app, listed under it on a thread line — never as conversations of their own.
- */
-export function AiExtensionsSection({ extensions, now, onOpen }: { extensions: readonly AiExtension[]; now: number; onOpen: (id: string) => void }) {
-  if (extensions.length === 0) return null
-  return (
-    <section aria-label="AI Extensions" className="flex flex-col gap-1" data-ai-extensions>
-      <h3 className="text-eyebrow text-tertiary">AI Extensions · {extensions.length}</h3>
-      <ol className="ml-2 flex flex-col border-l border-subtle">
-        {extensions.map((extension, index) => (
-          <li key={extension.id} className="relative pl-3 before:absolute before:top-4 before:left-0 before:h-px before:w-2 before:bg-[var(--border)]">
-            <button
-              type="button"
-              onClick={() => onOpen(extension.id)}
-              className="group flex w-full min-w-0 items-start gap-2.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/60"
-              data-extension={extension.id}
-            >
-              <span className="mt-0.5 shrink-0">
-                <ProviderMark provider={extension.provider} size={14} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-body-sm text-foreground">{extensionName(extension, index + 1)}</span>
-                <span className="block truncate text-body-sm text-muted-foreground">“{extension.instruction || requestOf(extension.focus, "")}”</span>
-                <StatusLine extension={extension} now={now} />
-              </span>
-              <ChevronRight aria-hidden className="mt-1 size-3.5 shrink-0 text-tertiary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
-            </button>
-          </li>
-        ))}
-      </ol>
-    </section>
-  )
 }
 
 function Lifecycle({ extension }: { extension: AiExtension }) {

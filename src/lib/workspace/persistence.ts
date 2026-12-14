@@ -3,6 +3,7 @@ import { stripWrongTypedTabFields } from "@/lib/tabs/sanitize";
 import { readWorkspaceBrief } from "./brief";
 import { readProjectNotes } from "@/lib/notes/notes";
 import { readAiExtensions } from "@/lib/ai-extensions/store";
+import { readContextTransmissions } from "@/lib/context-activity/store";
 import type { Tab } from "@/lib/tabs/types";
 import type { WorkspaceStore } from "./types";
 
@@ -167,6 +168,11 @@ function repairWorkspaceStore(store: WorkspaceStore): WorkspaceStore {
       const extensions = readAiExtensions(workspace.aiExtensions);
       if (extensions.length > 0) workspace.aiExtensions = extensions;
       else delete workspace.aiExtensions;
+    }
+    if (workspace.contextTransmissions !== undefined) {
+      const transmissions = readContextTransmissions(workspace.contextTransmissions);
+      if (transmissions.length > 0) workspace.contextTransmissions = transmissions;
+      else delete workspace.contextTransmissions;
     }
   }
   return store;

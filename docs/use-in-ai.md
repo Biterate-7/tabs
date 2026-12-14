@@ -358,3 +358,45 @@ Not done live:
 - A signed-in Gemini account.
 - Cancel landing in the half-second between typing and sending: the `clear`
   step is unit-tested only.
+
+## Context Activity: where a conversation's context has been sent
+
+Every send of a project's context to another AI app is kept with the
+project, and listed under each saved item it carried: a conversation's page
+(Conversations view), and a source's or note's dialog in its project. Each
+entry says which app, when, what was shared (whole conversation, selected
+items, project context — the exact text on request), what became of it, and
+opens the chat it went to when the app gave one.
+
+```
+send path                         record                               status it can claim
+─────────                         ──────                               ───────────────────
+Use in AI from a conversation     Workspace.aiExtensions (as before)   sent once Chrome saw it sent
+Continue in <app>, Use in AI      Workspace.contextTransmissions,      sent only once Chrome saw the
+  (Desktop, no conversation)        id = the run's ctx_ id               message in the conversation
+Use in AI in Chrome               contextTransmissions, id = op_ id    sent (box emptied) or prepared
+Copy & open                       contextTransmissions, id = cpy_ id   copied — never sent
+```
+
+| Piece | Where |
+|---|---|
+| The record, its rules (one per run id, sent stays sent, items only add up), re-reading on load, pruning | `src/lib/context-activity/types.ts`, `store.ts` |
+| Each run → its record; the store access AppShell sets; which sends this window is running | `src/lib/context-activity/recorder.ts` |
+| One item's activity: AI Extensions + transmissions, newest first, status words | `src/lib/context-activity/activity.ts` |
+| The section | `src/components/conversations/context-activity.tsx` |
+
+- **Recorded from inside each run**, never by the screen: the context-transfer
+  runner's `record` dep (every change once its message exists),
+  `useAiTransfer` (start, result), and the dialog's Copy & open. A retry or a
+  repeated callback reuses the run's id, so it updates the one record.
+- **Never claims more than the run saw.** A reply that failed after the
+  message was seen keeps the send `sent`, with `replyError`. A send left
+  `pending` by a Hubble that closed reads as "Didn't finish". A transfer that
+  failed before anything left Hubble (nothing to carry, too long) leaves no
+  record.
+- **Local and private like a note.** The record is device-local (sync carries
+  neither it nor its text); the text that went is in the content store under
+  the record's id, swept with the record. An item removed for good takes
+  the sends that carried nothing else with it.
+- No destination link is shown unless the app gave the chat's address on its
+  own host (signed-out Gemini gives none at verify time).

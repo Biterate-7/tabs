@@ -12,6 +12,8 @@ import { captureLine, ConversationView } from "@/components/memory/conversation-
 import { ProviderBadge } from "@/components/memory/provider-mark"
 import { useMemoryActions } from "@/components/memory/memory-actions"
 import { GetExtensionButton, useSaveFromAiState } from "@/components/memory/save-from-ai"
+import { ContextActivity } from "@/components/conversations/context-activity"
+import { openExternal } from "@/lib/platform"
 import { aiProviderName, providerOfUrl } from "@/lib/providers/registry"
 import { isDesktop } from "@/lib/platform/detect"
 import { getContent } from "@/lib/resources/content-store"
@@ -20,6 +22,7 @@ import { RESOURCE_KIND_LABEL } from "@/lib/resources/types"
 import type { ResourceContent } from "@/lib/resources/types"
 import type { YouTubeAccessAnswer } from "@/lib/resources/youtube-browser"
 import type { Tab } from "@/lib/tabs/types"
+import type { Workspace } from "@/lib/workspace/types"
 
 const PREVIEW_CHARS = 1200
 
@@ -48,6 +51,7 @@ export function contentPreview(content: ResourceContent): { label: string; text:
 export function SourceDetailsDialog({
   tab,
   workspaceId,
+  workspace,
   focusRename = false,
   onOpenChange,
   onRename,
@@ -63,6 +67,8 @@ export function SourceDetailsDialog({
 }: {
   tab: Tab | null
   workspaceId: string
+  /** The project it is in: its Context Activity (where this source has been sent) is shown with it. */
+  workspace?: Workspace
   focusRename?: boolean
   /** Open the resource at an address Hubble built for it — a video at a moment. Falls back to Open. */
   onOpenAt?: (tab: Tab, url: string) => void
@@ -269,6 +275,9 @@ export function SourceDetailsDialog({
                 </Button>
               </div>
             </section>
+          )}
+          {workspace && (
+            <ContextActivity workspace={workspace} item={{ kind: "source", tabId: tab.id }} noun={isConversation ? "conversation" : "source"} onOpenUrl={(url) => void openExternal(url).catch(() => undefined)} />
           )}
           {message && (
             <p role="status" className="text-body-sm text-muted-foreground">
