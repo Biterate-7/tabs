@@ -1,28 +1,58 @@
 "use client"
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react"
-import { Check, ChevronDown, CircleAlert, Clipboard, ExternalLink, Loader2, MessageSquareReply } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { RichText } from "@/components/rich-text/rich-text"
+import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react"
+import { Ban, Check, ChevronRight, CircleAlert, Clipboard, Loader2, Send } from "lucide-react"
 import { ProviderMark } from "@/components/memory/provider-mark"
-import { extensionsOfParent, extensionText } from "@/lib/ai-extensions/store"
-import { contextActivityOf, STATUS_LABEL } from "@/lib/context-activity/activity"
+import { extensionsOfParent } from "@/lib/ai-extensions/store"
+import { activityMoment, contextActivityOf, statusWords, summarizeActivity } from "@/lib/context-activity/activity"
 import { runningTransmissions, subscribeTransmissions } from "@/lib/context-activity/recorder"
-import { findKnowledgeItem, refKey } from "@/lib/memory/items"
 import { aiProviderName } from "@/lib/providers/registry"
-import { getContent } from "@/lib/resources/content-store"
-import { formatFullTimestamp } from "@/lib/time-format"
+import { formatRelativeTime } from "@/lib/time-format"
 import { cn } from "@/lib/utils"
 import type { AiExtension } from "@/lib/ai-extensions/types"
 import type { ContextActivityEntry } from "@/lib/context-activity/activity"
 import type { KnowledgeItemRef } from "@/lib/memory/items"
 import type { Workspace } from "@/lib/workspace/types"
 
-/** Entries shown before "Show all". */
-const FIRST = 3
+/**
+ * Context Activity: where a saved item's context has been sent — each send
+ * to another AI app, with when, what went, and what became of it.
+ *
+ * It is a destination of its own (./context-activity-page.tsx), opened from
+ * the item it belongs to: a conversation's page, or a source's or note's
+ * details. Those show only `ContextActivityLink` — a one-line summary that
+ * navigates there — so no send's context is ever laid out inside them.
+ *
+ * The app shell owns the navigation (ContextActivityNavProvider): it shows
+ * the page in place of the view it was opened from, keeps that view mounted
+ * underneath, and returns to it as it was.
+ */
+
+/** Where Context Activity was opened from, and how to get back there. */
+export type ContextActivityTarget = {
+  workspaceId: string
+  item: KnowledgeItemRef
+  /** What the item is called in the page's words: "conversation", "source", "note". */
+  noun: string
+  /** The back button's words: the item's or view's name. */
+  backLabel: string
+  /** Back reopens the item's details (it was opened from its dialog). */
+  reopen?: boolean
+}
+
+export type ContextActivityNav = { open: (target: ContextActivityTarget) => void }
+
+const ContextActivityNavContext = createContext<ContextActivityNav | null>(null)
+
+export const ContextActivityNavProvider = ContextActivityNavContext.Provider
+
+/** Null where nothing can show the page (a test, the landing demo): the summary is then shown, not linked. */
+export function useContextActivityNav(): ContextActivityNav | null {
+  return useContext(ContextActivityNavContext)
+}
 
 /** "Claude Extension 02": the app, and its place among its conversation's extensions. */
-function extensionNameIn(workspace: Workspace) {
+export function extensionNameIn(workspace: Workspace) {
   return (extension: AiExtension) => {
     const number = extensionsOfParent(workspace, extension.parent.ref).findIndex((entry) => entry.id === extension.id) + 1
     return `${aiProviderName(extension.provider)} Extension ${String(Math.max(number, 1)).padStart(2, "0")}`
@@ -38,205 +68,132 @@ function useRunningSends(): (id: string) => boolean {
   }, [snapshot])
 }
 
-/**
- * Context Activity: where this item's context has been sent — each send to
- * another AI app, newest first, with when, what went (expandable to the exact
- * text), what became of it, and the chat it went to when the app said so.
- */
-export function ContextActivity({
-  workspace,
-  item,
-  noun = "item",
-  onOpenUrl,
-  onOpenExtension,
-  className,
-}: {
-  workspace: Workspace
-  item: KnowledgeItemRef
-  /** What the item is called in the empty state and in "This conversation". */
-  noun?: string
-  onOpenUrl: (url: string) => void
-  /** Opens an AI Extension of a conversation (where its reply is). Without it, the reply is named, not linked. */
-  onOpenExtension?: (extension: { id: string; parent: KnowledgeItemRef }) => void
-  className?: string
-}) {
+/** Every send that carried `item`, newest first, kept current as sends start and settle. */
+export function useContextActivity(workspace: Workspace, item: KnowledgeItemRef, noun: string): ContextActivityEntry[] {
   const running = useRunningSends()
-  const entries = useMemo(() => contextActivityOf(workspace, item, { noun, running, extensionName: extensionNameIn(workspace) }), [workspace, item, noun, running])
-  const [showAll, setShowAll] = useState(false)
-  const shown = showAll ? entries : entries.slice(0, FIRST)
-
-  return (
-    <section aria-label="Context Activity" className={cn("flex flex-col gap-1.5", className)} data-context-activity>
-      <h3 className="border-b border-subtle pb-2 text-eyebrow text-tertiary">Context Activity{entries.length > 0 ? ` · ${entries.length}` : ""}</h3>
-      {entries.length === 0 ? (
-        <p className="px-2 py-1 text-body-sm text-tertiary" data-context-activity-empty>
-          Nothing from this {noun} has been sent to another AI yet. When you use it in ChatGPT, Claude or Gemini, each send is listed here.
-        </p>
-      ) : (
-        <ol className="flex flex-col divide-y divide-[var(--border-subtle,var(--border))]">
-          {shown.map((entry) => (
-            <ActivityEntry key={entry.id} entry={entry} workspace={workspace} item={item} onOpenUrl={onOpenUrl} {...(onOpenExtension ? { onOpenExtension } : {})} />
-          ))}
-        </ol>
-      )}
-      {entries.length > FIRST && (
-        <Button type="button" size="xs" variant="ghost" className="w-fit text-tertiary" onClick={() => setShowAll((value) => !value)}>
-          {showAll ? "Show fewer" : `Show all ${entries.length}`}
-        </Button>
-      )}
-    </section>
-  )
+  return useMemo(() => contextActivityOf(workspace, item, { noun, running, extensionName: extensionNameIn(workspace) }), [workspace, item, noun, running])
 }
 
-function StatusBadge({ entry }: { entry: ContextActivityEntry }) {
-  const label = entry.status === "sent" && entry.awaitingReply ? "Sent · waiting for reply" : entry.status === "sent" && entry.reply ? "Sent · reply saved" : STATUS_LABEL[entry.status]
-  const icon =
-    entry.status === "pending" || entry.awaitingReply ? (
-      <Loader2 aria-hidden className="size-3 animate-spin" />
-    ) : entry.status === "sent" ? (
-      <Check aria-hidden className="size-3" />
-    ) : entry.status === "copied" ? (
-      <Clipboard aria-hidden className="size-3" />
-    ) : entry.status === "failed" || entry.status === "interrupted" || entry.status === "unconfirmed" ? (
-      <CircleAlert aria-hidden className="size-3" />
-    ) : null
+const PROBLEM_STATUSES = new Set<ContextActivityEntry["status"]>(["failed", "interrupted", "unconfirmed"])
+
+/**
+ * A send's status as a shape, so sent and not-sent read apart without colour:
+ * a check, an alert, a spinner, a clipboard, a stop.
+ */
+export function StatusMark({ entry, className }: { entry: ContextActivityEntry; className?: string }) {
+  const size = cn("size-3 shrink-0", className)
+  if (entry.status === "pending" || entry.awaitingReply) return <Loader2 aria-hidden className={cn(size, "animate-spin")} />
+  if (entry.status === "sent") return <Check aria-hidden className={size} />
+  if (entry.status === "copied" || entry.status === "prepared") return <Clipboard aria-hidden className={size} />
+  if (entry.status === "cancelled") return <Ban aria-hidden className={size} />
+  return <CircleAlert aria-hidden className={size} />
+}
+
+/** A send that went wrong (failed, unfinished, unconfirmed) — not one the person stopped or handed over. */
+export function isProblem(entry: Pick<ContextActivityEntry, "status">): boolean {
+  return PROBLEM_STATUSES.has(entry.status)
+}
+
+/** The tone a status is written in: ink for sent, warning for a problem, quiet otherwise. */
+export function statusTone(entry: ContextActivityEntry): string {
+  if (entry.status === "sent") return "text-foreground"
+  if (isProblem(entry)) return "text-warning"
+  return "text-muted-foreground"
+}
+
+/** The status mark and its words, as one inline label. */
+export function StatusLabel({ entry, className }: { entry: ContextActivityEntry; className?: string }) {
   return (
-    <span
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1 text-meta",
-        entry.status === "sent" ? "text-foreground" : entry.status === "failed" || entry.status === "interrupted" || entry.status === "unconfirmed" ? "text-warning" : "text-muted-foreground"
-      )}
-      data-activity-status={entry.status}
-    >
-      {icon}
-      {label}
+    <span className={cn("inline-flex min-w-0 items-center gap-1 text-meta", statusTone(entry), className)} data-activity-status={entry.status}>
+      <StatusMark entry={entry} />
+      <span className="truncate">{statusWords(entry)}</span>
     </span>
   )
 }
 
-function ActivityEntry({
-  entry,
+/**
+ * The way into an item's Context Activity: how many sends, the latest, and
+ * the apps they went to — on one line, whatever the sends carried.
+ */
+export function ContextActivityLink({
   workspace,
   item,
-  onOpenUrl,
-  onOpenExtension,
+  noun = "item",
+  backLabel,
+  reopen = false,
+  onNavigate,
+  className,
 }: {
-  entry: ContextActivityEntry
   workspace: Workspace
   item: KnowledgeItemRef
-  onOpenUrl: (url: string) => void
-  onOpenExtension?: (extension: { id: string; parent: KnowledgeItemRef }) => void
+  noun?: string
+  /** What the page's back button says: this item's name. */
+  backLabel: string
+  /** Back reopens this item's details: it is shown inside them. */
+  reopen?: boolean
+  /** Called before the page opens: a dialog closes itself here. */
+  onNavigate?: () => void
+  className?: string
 }) {
-  const [open, setOpen] = useState(false)
-  const app = aiProviderName(entry.provider)
-  const moment = entry.sentAt ?? entry.at
-  const verb = entry.status === "sent" ? "Sent" : entry.status === "copied" ? "Copied" : entry.status === "prepared" ? "Placed" : "Started"
-  // An AI Extension opens on its own page: its reply once there, otherwise where it stopped (with Try again).
-  const extension = entry.kind === "extension" && onOpenExtension ? workspace.aiExtensions?.find((candidate) => candidate.id === entry.id) : undefined
-  const others = entry.items.filter((ref) => refKey(ref) !== refKey(item))
-  const panelId = `context-activity-${entry.id}`
+  const nav = useContextActivityNav()
+  const entries = useContextActivity(workspace, item, noun)
+  const summary = summarizeActivity(entries)
+  // Relative words need a clock; the moment this summary was first drawn is close enough for "2 hr ago".
+  const [now] = useState(() => Date.now())
+  const latest = summary.latest
+  const detail = latest
+    ? [
+        `${summary.total} send${summary.total === 1 ? "" : "s"}`,
+        `latest to ${aiProviderName(latest.provider)} ${formatRelativeTime(activityMoment(latest), now) ?? ""}`.trim(),
+        summary.notSent > 0 ? `${summary.notSent} not sent` : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : `Nothing from this ${noun} has been sent to another AI yet`
 
-  return (
-    <li className="flex flex-col gap-1 px-2 py-2.5" data-activity={entry.id} data-activity-kind={entry.kind}>
-      <div className="flex min-w-0 items-start gap-2.5">
-        <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-md border border-subtle bg-card">
-          <ProviderMark provider={entry.provider} size={13} />
+  const body = (
+    <>
+      <span className="grid size-7 shrink-0 place-items-center rounded-xs border border-subtle bg-card text-muted-foreground">
+        <Send aria-hidden className="size-3.5" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-body-sm text-foreground">Context Activity</span>
+        <span className="block truncate text-meta text-tertiary" data-context-activity-summary>
+          {detail}
         </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-baseline justify-between gap-3">
-            <span className="truncate text-body-sm text-foreground" data-activity-destination>
-              {app}
+      </span>
+      {summary.providers.length > 0 && (
+        <span className="flex shrink-0 -space-x-1" aria-hidden>
+          {summary.providers.slice(0, 4).map((provider) => (
+            <span key={provider} className="grid size-5 place-items-center rounded-full border border-subtle bg-card">
+              <ProviderMark provider={provider} size={11} />
             </span>
-            <StatusBadge entry={entry} />
-          </div>
-          <p className="text-meta text-muted-foreground">
-            {verb} · <time dateTime={new Date(moment).toISOString()}>{formatFullTimestamp(moment)}</time>
-            {entry.attempts > 1 ? ` · ${entry.attempts} tries` : ""}
-          </p>
-          <p className="text-meta text-tertiary" data-activity-shared>
-            Shared: {entry.shared}
-            {entry.chars > 0 ? ` · ${entry.chars.toLocaleString()} characters` : ""}
-            {entry.files?.length ? ` · ${entry.files.length} file${entry.files.length === 1 ? "" : "s"} attached` : ""}
-          </p>
-          {entry.request && <p className="mt-0.5 line-clamp-2 text-body-sm text-muted-foreground">“{entry.request}”</p>}
-          {entry.problem && (
-            <p className={cn("mt-0.5 text-meta", entry.status === "copied" || entry.status === "prepared" || entry.status === "cancelled" ? "text-tertiary" : "text-warning")} data-activity-problem>
-              {entry.problem}
-            </p>
-          )}
-          {entry.reply && !extension && (
-            <p className="mt-0.5 text-meta text-tertiary">{entry.kind === "extension" ? `Reply saved with its conversation as ${entry.reply.title}.` : `Reply saved in this project as “${entry.reply.title}”.`}</p>
-          )}
-          <div className="mt-1 flex flex-wrap items-center gap-1">
-            <Button type="button" size="xs" variant="ghost" className="-ml-1.5" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen((value) => !value)} data-activity-toggle>
-              <ChevronDown className={cn("transition-transform", open && "rotate-180")} />
-              {open ? "Hide shared context" : "View shared context"}
-            </Button>
-            {entry.chatUrl && (
-              <Button type="button" size="xs" variant="ghost" onClick={() => onOpenUrl(entry.chatUrl!)} title={entry.chatTitle ?? entry.chatUrl} data-activity-destination-link>
-                <ExternalLink /> Open in {app}
-              </Button>
-            )}
-            {extension && onOpenExtension && (
-              <Button type="button" size="xs" variant="ghost" onClick={() => onOpenExtension({ id: extension.id, parent: extension.parent.ref })} data-activity-open-extension>
-                {entry.reply ? (
-                  <>
-                    <MessageSquareReply /> Open reply · {entry.reply.title}
-                  </>
-                ) : (
-                  "Details"
-                )}
-              </Button>
-            )}
-          </div>
-          {open && <SharedContext id={panelId} entry={entry} workspace={workspace} others={others} />}
-        </div>
-      </div>
-    </li>
+          ))}
+        </span>
+      )}
+    </>
   )
-}
 
-type Loaded = { status: "loading" } | { status: "missing" } | { status: "ready"; text: string }
-
-/** The exact text that went, read back from this device's content store when asked for. */
-function SharedContext({ id, entry, workspace, others }: { id: string; entry: ContextActivityEntry; workspace: Workspace; others: readonly KnowledgeItemRef[] }) {
-  const [loaded, setLoaded] = useState<Loaded>({ status: "loading" })
-  useEffect(() => {
-    let live = true
-    void getContent(workspace.id, entry.id)
-      .then((content) => {
-        const text = entry.payload === "prompt" ? extensionText(content)?.prompt : content?.text
-        if (live) setLoaded(text ? { status: "ready", text } : { status: "missing" })
-      })
-      .catch(() => {
-        if (live) setLoaded({ status: "missing" })
-      })
-    return () => {
-      live = false
-    }
-  }, [workspace.id, entry.id, entry.payload])
-  const titles = others.map((ref) => findKnowledgeItem(workspace, ref)?.title).filter((title): title is string => Boolean(title))
-
+  const frame = "flex w-full min-w-0 items-center gap-3 rounded-md border border-subtle px-3 py-2 text-left"
+  if (!nav) {
+    return (
+      <div className={cn(frame, className)} data-context-activity-link={summary.total}>
+        {body}
+      </div>
+    )
+  }
   return (
-    <div id={id} role="region" aria-label={`Context shared with ${aiProviderName(entry.provider)}`} className="mt-1.5 flex flex-col gap-1.5" data-activity-context>
-      {titles.length > 0 && (
-        <p className="text-meta text-tertiary">
-          Also carried: {titles.slice(0, 6).join(", ")}
-          {titles.length > 6 ? ` and ${titles.length - 6} more` : ""}
-        </p>
-      )}
-      {entry.files?.length ? <p className="text-meta text-tertiary">Files attached: {entry.files.join(", ")}</p> : null}
-      {loaded.status === "loading" ? (
-        <p className="flex items-center gap-1.5 text-meta text-tertiary">
-          <Loader2 aria-hidden className="size-3 animate-spin" /> Loading what was sent…
-        </p>
-      ) : loaded.status === "missing" ? (
-        <p className="text-meta text-tertiary">The text that was sent isn&apos;t on this device.</p>
-      ) : (
-        <div tabIndex={0} className="max-h-[50vh] overflow-y-auto rounded-md border border-subtle bg-background px-3 py-2 outline-none focus-visible:border-ring" data-activity-text>
-          <RichText source={loaded.text} variant="message" />
-        </div>
-      )}
-    </div>
+    <button
+      type="button"
+      className={cn(frame, "group outline-none transition-[background-color] duration-(--duration-fast) ease-(--ease-color) hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/60", className)}
+      onClick={() => {
+        onNavigate?.()
+        nav.open({ workspaceId: workspace.id, item, noun, backLabel, ...(reopen ? { reopen } : {}) })
+      }}
+      data-context-activity-link={summary.total}
+    >
+      {body}
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-tertiary transition-transform group-hover:translate-x-0.5" />
+    </button>
   )
 }

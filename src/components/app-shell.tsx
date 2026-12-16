@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { getOnboardingState } from "@/lib/onboarding"
 import { WorkspaceView } from "@/components/workspace/workspace-view"
@@ -14,6 +14,10 @@ import type { KnowledgeGraphTabActions } from "@/components/knowledge-graph/know
 import { LibraryView } from "@/components/library/library-view"
 import { AiView } from "@/components/ai/ai-view"
 import { ConversationsView } from "@/components/conversations/conversations-view"
+import { ContextActivityNavProvider } from "@/components/conversations/context-activity"
+import type { ContextActivityNav, ContextActivityTarget } from "@/components/conversations/context-activity"
+import { ContextActivityPage } from "@/components/conversations/context-activity-page"
+import { ViewCoveredProvider } from "@/hooks/use-view-covered"
 import { ConversationAwareGraph } from "@/components/conversations/conversation-aware-graph"
 import { IntelligenceProvider } from "@/components/conversations/intelligence-provider"
 import { AiExtensionsProvider } from "@/hooks/use-ai-extensions"
@@ -73,6 +77,7 @@ import type { CaptureSaveResult } from "@/hooks/use-extension-memory"
 import type { ConversationInput } from "@/lib/conversations/types"
 import type { ConversationSave } from "@/lib/conversations/save"
 import type { NoteDraft } from "@/lib/notes/compose"
+import { refKey } from "@/lib/memory/items"
 import type { KnowledgeItemRef } from "@/lib/memory/items"
 import { ProjectActionsProvider } from "@/components/project/project-actions"
 import type { ProjectActions } from "@/components/project/project-actions"
@@ -223,7 +228,35 @@ export function AppShell() {
     project's page; "search" searches every project. Everything else is
     reached from the rail, the palette or a link.
   */
-  const [view, setView] = useState<"home" | "search" | "workspace" | "graph" | "ai" | "conversations" | "library" | "settings" | "favorites" | "recents" | "history-dump" | "sessions">("home")
+  const [view, setViewState] = useState<"home" | "search" | "workspace" | "graph" | "ai" | "conversations" | "library" | "settings" | "favorites" | "recents" | "history-dump" | "sessions">("home")
+  /**
+   * Context Activity: a page pushed over the view it was opened from (a
+   * project with an item's details open, or a conversation). That view stays
+   * mounted underneath, hidden, so Back finds it as it was left — filters,
+   * scroll, the open conversation — and reopens the details it came from.
+   */
+  const [activityPage, setActivityPage] = useState<(ContextActivityTarget & { scrollY: number }) | null>(null)
+  const restoreScroll = useRef<number | null>(null)
+  // Going anywhere (the rail, the palette, a link) leaves Context Activity; a background update of the view (the function form) does not.
+  const setView = useCallback<typeof setViewState>((next) => {
+    if (typeof next !== "function") setActivityPage(null)
+    setViewState(next)
+  }, [])
+  const contextActivityNav = useMemo<ContextActivityNav>(
+    () => ({
+      open: (target) => {
+        setActivityPage({ ...target, scrollY: window.scrollY })
+        window.scrollTo(0, 0)
+      },
+    }),
+    []
+  )
+  // Back from Context Activity lands where the view was scrolled to, once it is shown again.
+  useLayoutEffect(() => {
+    if (activityPage || restoreScroll.current === null) return
+    window.scrollTo(0, restoreScroll.current)
+    restoreScroll.current = null
+  }, [activityPage])
   /** A node the Graph selects when it opens ("Show in graph"). */
   const [graphFocus, setGraphFocus] = useState<{ nodeId: string; nonce: number } | undefined>(undefined)
   /**
@@ -294,7 +327,8 @@ export function AppShell() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSettingsSection("ai-integrations")
     setView("settings")
-  }, [])
+    // setView is stable: this still runs once, on mount.
+  }, [setView])
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   // Below the `md` breakpoint the sidebar is an off-canvas drawer, closed by
   // default — distinct from `sidebarCollapsed` (the desktop icon-rail
@@ -1996,6 +2030,14 @@ export function AppShell() {
     `null` means "no destination" — the workspace content renders instead.
   */
   const subjects = visibleSubjects(store, subjectsStarted)
+  const activityWorkspace = activityPage ? store.workspaces.find((workspace) => workspace.id === activityPage.workspaceId) : undefined
+  const covered = Boolean(activityPage && activityWorkspace)
+  function closeContextActivity() {
+    if (!activityPage) return
+    restoreScroll.current = activityPage.scrollY
+    setActivityPage(null)
+    if (activityPage.reopen) setFocusItem({ workspaceId: activityPage.workspaceId, ref: activityPage.item, nonce: Date.now() })
+  }
   const destination: React.ReactNode = (() => {
   if (view === "home") {
     return (
@@ -2273,6 +2315,7 @@ export function AppShell() {
     <CommandPaletteHostContext.Provider value={paletteHost}>
     <ProjectActionsProvider value={projectActions}>
     <MemoryActionsProvider value={memoryActions}>
+    <ContextActivityNavProvider value={contextActivityNav}>
     <div className="flex min-h-screen">
       <CommandPalette
         open={paletteOpen}
@@ -2365,6 +2408,30 @@ export function AppShell() {
         currentView={view}
       />
       <div className="flex min-w-0 flex-1 flex-col">
+        {activityPage && activityWorkspace && (
+          <ContextActivityPage
+            key={`${activityPage.workspaceId}:${refKey(activityPage.item)}`}
+            workspace={activityWorkspace}
+            item={activityPage.item}
+            noun={activityPage.noun}
+            backLabel={activityPage.backLabel}
+            now={now}
+            onBack={closeContextActivity}
+            onOpenUrl={(url) => void openTab(url)}
+            onOpenItem={(ref) => {
+              // The item itself is where the page came from: back there, as it was. Any other opens in its project.
+              if (refKey(ref) === refKey(activityPage.item)) closeContextActivity()
+              else openItem(activityPage.workspaceId, ref)
+            }}
+            onOpenExtension={({ id, parent }) => {
+              setConversationsOpen({ recordId: `${activityPage.workspaceId}:${refKey(parent)}`, extension: id, nonce: Date.now() })
+              setView("conversations")
+            }}
+            onOpenSidebar={() => setMobileSidebarOpen(true)}
+          />
+        )}
+        <ViewCoveredProvider value={covered}>
+        <div hidden={covered} className={covered ? undefined : "contents"} data-covered-view={covered || undefined}>
         {destination ?? (currentWorkspace.tabs.filter((tab) => !tab.resource).length === 0 ? (
           // A project with no saved tabs is its Knowledge Centre alone; dumping every open tab is still one field away.
           <ProjectPage
@@ -2440,8 +2507,11 @@ export function AppShell() {
             canDeleteSubject={store.workspaces.length > 1}
           />
         ))}
+        </div>
+        </ViewCoveredProvider>
       </div>
     </div>
+    </ContextActivityNavProvider>
     </MemoryActionsProvider>
     </ProjectActionsProvider>
     </CommandPaletteHostContext.Provider>

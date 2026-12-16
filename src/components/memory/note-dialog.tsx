@@ -10,8 +10,7 @@ import { captureLine, ConversationView } from "./conversation-view"
 import { RichText } from "@/components/rich-text/rich-text"
 import { ProviderBadge } from "./provider-mark"
 import { useMemoryActions } from "./memory-actions"
-import { ContextActivity } from "@/components/conversations/context-activity"
-import { openExternal } from "@/lib/platform"
+import { ContextActivityLink } from "@/components/conversations/context-activity"
 import { getContent } from "@/lib/resources/content-store"
 import { openTab } from "@/lib/browser/open-tab"
 import { NOTE_KIND_LABEL } from "@/lib/memory/items"
@@ -138,6 +137,18 @@ export function NoteDialog({
           </p>
         )}
 
+        {/* Where this note has been sent: a page of its own, so a long history never stretches these details. */}
+        {workspace && (
+          <ContextActivityLink
+            workspace={workspace}
+            item={{ kind: "note", noteId: note.id }}
+            noun={note.kind === "conversation" ? "conversation" : "note"}
+            backLabel={note.title}
+            reopen
+            onNavigate={() => onOpenChange(false)}
+          />
+        )}
+
         <section aria-label={note.kind === "conversation" ? "The saved conversation" : "Text"} className="mt-1">
           {loaded === undefined ? (
             <p className="text-body-sm text-muted-foreground">Loading…</p>
@@ -172,10 +183,6 @@ export function NoteDialog({
             </>
           )}
         </section>
-
-        {workspace && (
-          <ContextActivity workspace={workspace} item={{ kind: "note", noteId: note.id }} noun={note.kind === "conversation" ? "conversation" : "note"} onOpenUrl={(url) => void openExternal(url).catch(() => undefined)} />
-        )}
 
         {message && (
           <p role="status" className="text-body-sm text-muted-foreground">

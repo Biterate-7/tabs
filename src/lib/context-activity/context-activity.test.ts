@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createContextTransferRunner } from "@/lib/context-transfer/runner";
 import { CONTEXT_TRANSFER_ACTIONS } from "@/lib/context-transfer/wire";
 import { loadWorkspaceStore, saveWorkspaceStore } from "@/lib/workspace/persistence";
-import { contextActivityOf } from "./activity";
+import { activityOutcome, contextActivityOf, filterActivity, NO_ACTIVITY_FILTER, replyItemOf, statusWords, summarizeActivity } from "./activity";
+import type { ContextActivityEntry } from "./activity";
 import { recordContextTransmission, resetContextActivityRecorder, setContextActivityAccess, transferStatusOf, transferWriteOf } from "./recorder";
 import { pruneOrphanedTransmissions, readContextTransmissions, writeContextTransmission } from "./store";
 import { TRANSMISSION_LIMITS } from "./types";
@@ -269,5 +270,63 @@ describe("an item's Context Activity", () => {
     const [entry] = contextActivityOf({ aiExtensions: [replyLost] }, CHAT, { running: none, extensionName: named });
     expect(entry).toMatchObject({ status: "sent" });
     expect(entry!.problem).toMatch(/^Sent — but the reply didn't come back/);
+  });
+});
+
+describe("the Context Activity page's reading of sends", () => {
+  const entry = (id: string, provider: ContextActivityEntry["provider"], status: ContextActivityEntry["status"], change: Partial<ContextActivityEntry> = {}): ContextActivityEntry => ({
+    id,
+    kind: "browser",
+    provider,
+    at: NOW,
+    status,
+    source: "selection",
+    shared: "This conversation",
+    items: [CHAT],
+    chars: 100,
+    attempts: 1,
+    payload: "text",
+    ...change,
+  });
+  // Newest first, as contextActivityOf gives them.
+  const entries = [entry("op_3", "gemini", "failed"), entry("op_2", "chatgpt", "sent", { reply: { title: "Plan" } }), entry("op_1", "gemini", "pending"), entry("op_0", "chatgpt", "copied")];
+
+  it("counts only what the app showed as sent as sent — a copy, a pending send and a failure are not", () => {
+    expect(entries.map(activityOutcome)).toEqual(["not-sent", "sent", "in-progress", "not-sent"]);
+    expect(summarizeActivity(entries)).toMatchObject({ total: 4, sent: 1, notSent: 3, providers: ["gemini", "chatgpt"] });
+    expect(summarizeActivity(entries).latest?.id).toBe("op_3");
+    expect(summarizeActivity([])).toEqual({ total: 0, sent: 0, notSent: 0, providers: [] });
+  });
+
+  it("says a send's status in words, with its reply", () => {
+    expect(entries.map(statusWords)).toEqual(["Not sent", "Sent · reply saved", "Sending", "Copied"]);
+    expect(statusWords({ status: "sent", awaitingReply: true })).toBe("Sent · waiting for reply");
+  });
+
+  it("filters by outcome and app, and keeps chronological order either way", () => {
+    expect(filterActivity(entries, NO_ACTIVITY_FILTER).map((e) => e.id)).toEqual(["op_3", "op_2", "op_1", "op_0"]);
+    expect(filterActivity(entries, { ...NO_ACTIVITY_FILTER, outcome: "sent" }).map((e) => e.id)).toEqual(["op_2"]);
+    expect(filterActivity(entries, { ...NO_ACTIVITY_FILTER, outcome: "not-sent" }).map((e) => e.id)).toEqual(["op_3", "op_1", "op_0"]);
+    expect(filterActivity(entries, { ...NO_ACTIVITY_FILTER, provider: "gemini", order: "oldest" }).map((e) => e.id)).toEqual(["op_1", "op_3"]);
+    // The list it was given is left as it was.
+    expect(entries[0]!.id).toBe("op_3");
+  });
+
+  it("finds the conversation a reply was kept as: by its id, else by the chat it came from — never for an extension", () => {
+    const chat = "https://gemini.google.com/app/abc123";
+    const workspace = {
+      tabs: [
+        { id: "t-reply", url: chat, title: "Plan", resource: { kind: "conversation" } },
+        { id: "t-page", url: "https://example.com", title: "Page", resource: { kind: "page" } },
+      ],
+      notes: [{ id: "n-reply", kind: "conversation", title: "Plan", sourceUrl: "https://claude.ai/chat/0123abcd-4567-89ab-cdef-0123456789ab" }],
+    } as unknown as Parameters<typeof replyItemOf>[0];
+    const reply = { title: "Plan" };
+    expect(replyItemOf(workspace, { kind: "transfer", reply, chatUrl: chat })).toEqual({ kind: "source", tabId: "t-reply" });
+    expect(replyItemOf(workspace, { kind: "transfer", reply: { title: "Plan", itemId: "n-reply" } })).toEqual({ kind: "note", noteId: "n-reply" });
+    expect(replyItemOf(workspace, { kind: "transfer", reply, chatUrl: "https://claude.ai/chat/0123abcd-4567-89ab-cdef-0123456789ab" })).toEqual({ kind: "note", noteId: "n-reply" });
+    expect(replyItemOf(workspace, { kind: "transfer", reply, chatUrl: "https://gemini.google.com/app/other" })).toBeUndefined();
+    expect(replyItemOf(workspace, { kind: "transfer", chatUrl: chat })).toBeUndefined();
+    expect(replyItemOf(workspace, { kind: "extension", reply, chatUrl: chat })).toBeUndefined();
   });
 });

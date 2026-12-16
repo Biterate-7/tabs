@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef } from "react"
+import { useViewCovered } from "./use-view-covered"
 
 function isTypingInFocusedElement(): boolean {
   const active = document.activeElement
@@ -28,9 +29,16 @@ export function useWorkspaceShortcuts(handlers: ShortcutHandlers) {
   // can't cause the divergent-render bug the rule guards against.
   // eslint-disable-next-line react-hooks/refs
   handlersRef.current = handlers
+  // Under a page pushed over the workspace (Context Activity), its keys are that page's.
+  const covered = useViewCovered()
+  const coveredRef = useRef(covered)
+  useEffect(() => {
+    coveredRef.current = covered
+  }, [covered])
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (coveredRef.current) return
       const key = e.key.toLowerCase()
       const meta = e.metaKey || e.ctrlKey
       const current = handlersRef.current
