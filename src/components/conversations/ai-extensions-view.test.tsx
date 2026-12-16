@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { ConversationsView } from "./conversations-view"
+import { ContextActivityNavProvider } from "./context-activity"
+import { ContextActivityPage } from "./context-activity-page"
+import type { ContextActivityTarget } from "./context-activity"
+import { refKey } from "@/lib/memory/items"
 import { AiExtensionsProvider } from "@/hooks/use-ai-extensions"
 import { contentHash } from "@/lib/conversations/hash"
 import { extensionContent, extensionText } from "@/lib/ai-extensions/store"
@@ -71,7 +75,11 @@ function completedExtension(): AiExtension {
   }
 }
 
-/** The store as the app commits it: `latest` is the committed value, the state re-renders. */
+/**
+ * The store as the app commits it: `latest` is the committed value, the state re-renders.
+ * Context Activity is pushed over Conversations as the app shell does: the view stays mounted
+ * underneath, and an extension opened from the page opens in its conversation.
+ */
 const app = { latest: undefined as unknown as WorkspaceStore }
 let latest: WorkspaceStore
 function Harness({ initial }: { initial: WorkspaceStore }) {
@@ -80,6 +88,10 @@ function Harness({ initial }: { initial: WorkspaceStore }) {
     latest = initial
     return initial
   })
+  const [page, setPage] = useState<ContextActivityTarget | null>(null)
+  const [opened, setOpened] = useState<{ recordId: string; extension: string; nonce: number } | null>(null)
+  const nav = useMemo(() => ({ open: (target: ContextActivityTarget) => setPage(target) }), [])
+  const pageWorkspace = page ? store.workspaces.find((workspace) => workspace.id === page.workspaceId) : undefined
   return (
     <AiExtensionsProvider
       getStore={() => app.latest}
@@ -91,7 +103,35 @@ function Harness({ initial }: { initial: WorkspaceStore }) {
       }}
       ready
     >
-      <ConversationsView workspaces={store.workspaces} now={NOW} onOpenItem={vi.fn()} onOpenUrl={vi.fn()} onRemoveItem={vi.fn()} />
+      <ContextActivityNavProvider value={nav}>
+        {page && pageWorkspace && (
+          <ContextActivityPage
+            workspace={pageWorkspace}
+            item={page.item}
+            noun={page.noun}
+            backLabel={page.backLabel}
+            now={NOW}
+            onBack={() => setPage(null)}
+            onOpenUrl={vi.fn()}
+            onOpenItem={vi.fn()}
+            onOpenExtension={({ id, parent }) => {
+              setPage(null)
+              setOpened({ recordId: `${page.workspaceId}:${refKey(parent)}`, extension: id, nonce: Date.now() })
+            }}
+          />
+        )}
+        <div hidden={page !== null}>
+          <ConversationsView
+            key={opened?.nonce ?? "conversations"}
+            {...(opened ? { initialOpen: { recordId: opened.recordId, extension: opened.extension } } : {})}
+            workspaces={store.workspaces}
+            now={NOW}
+            onOpenItem={vi.fn()}
+            onOpenUrl={vi.fn()}
+            onRemoveItem={vi.fn()}
+          />
+        </div>
+      </ContextActivityNavProvider>
     </AiExtensionsProvider>
   )
 }
@@ -108,6 +148,13 @@ beforeEach(async () => {
   await putContent("w1", "t1", { kind: "conversation", turns: TURNS, extractedAt: NOW })
 })
 afterEach(() => window.localStorage.clear())
+
+/** From the conversation, its Context Activity: a page of its own. */
+async function openActivity(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: /Context Activity/ }))
+  return screen.getByRole("list", { name: "Sends" })
+}
+const activityDetail = () => document.querySelector("[data-activity-detail]") as HTMLElement
 
 async function openConversation(user: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/Analysed/), { timeout: 8000 })
@@ -127,23 +174,23 @@ describe("AI Extensions in a conversation", () => {
     expect(within(list).queryByText(/Claude extension/i)).toBeNull()
 
     await user.click(within(list).getByText("Building a SaaS product"))
-    // Its send is in the conversation's Context Activity: where it went, that it was sent, and the reply it brought back.
-    const section = await screen.findByRole("region", { name: "Context Activity" })
-    const entry = section.querySelector(`[data-activity="${extension.id}"]`) as HTMLElement
-    expect(entry.querySelector("[data-activity-destination]")?.textContent).toBe("Claude")
-    expect(entry.querySelector("[data-activity-status]")?.getAttribute("data-activity-status")).toBe("sent")
-    expect(within(entry).getByText("Sent · reply saved")).toBeTruthy()
-    expect(within(entry).getByText("“Explore the technical architecture”")).toBeTruthy()
-    expect(entry.querySelector("[data-activity-shared]")?.textContent).toMatch(/Shared: Whole conversation · 260 characters/)
-    expect(entry.querySelector("[data-activity-destination-link]")).toBeTruthy()
     // Not "related": it is this conversation's own extension.
     expect(screen.getByRole("radio", { name: "Related" })).toBeTruthy()
+    // Its send is in the conversation's Context Activity: one line here, a page of its own there.
+    expect((await screen.findByRole("button", { name: /Context Activity/ })).textContent).toMatch(/1 send · latest to Claude/)
+    const sends = await openActivity(user)
+    const entry = sends.querySelector(`[data-activity="${extension.id}"]`) as HTMLElement
+    expect(entry.querySelector("[data-activity-destination]")?.textContent).toBe("Claude")
+    expect(entry.querySelector("[data-activity-status]")?.getAttribute("data-activity-status")).toBe("sent")
+    expect(entry.querySelector("[data-activity-status]")?.textContent).toBe("Sent · reply saved")
+    expect(entry.querySelector("[data-activity-shared]")?.textContent).toBe("Whole conversation · 260 characters")
+    // Where it went, what was asked, the exact prompt that went — and the reply it brought back.
+    expect(activityDetail().querySelector("[data-activity-destination-link]")).toBeTruthy()
+    expect(activityDetail().querySelector("[data-activity-facts]")?.textContent).toContain("“Explore the technical architecture”")
+    await waitFor(() => expect(within(activityDetail()).getByRole("region", { name: "Context shared with Claude" }).textContent).toContain("Explore the technical architecture"))
+    await waitFor(() => expect(within(activityDetail()).getByRole("region", { name: "Reply from Claude" }).textContent).toContain("modular monolith on Postgres"))
 
-    // The exact prompt that went, on request.
-    await user.click(within(entry).getByRole("button", { name: "View shared context" }))
-    await waitFor(() => expect(within(entry).getByRole("region", { name: "Context shared with Claude" }).textContent).toContain("Explore the technical architecture"))
-
-    await user.click(within(entry).getByRole("button", { name: /Open reply · Claude Extension 01/ }))
+    await user.click(within(activityDetail()).getByRole("button", { name: /Open reply · Claude Extension 01/ }))
     const detail = document.querySelector("[data-extension-detail]") as HTMLElement
     expect(within(detail).getByText(/An extension of “Building a SaaS product” in Claude/)).toBeTruthy()
     expect(detail.querySelector("[data-extension-response]")?.textContent).toContain("modular monolith on Postgres")
@@ -151,7 +198,7 @@ describe("AI Extensions in a conversation", () => {
     await user.click(within(detail).getByRole("button", { name: "Show the exact prompt" }))
     expect(within(detail).getByRole("region", { name: "Original context and prompt" }).textContent).toContain("the context")
     await user.click(within(detail).getByRole("button", { name: /Building a SaaS product/ }))
-    expect(screen.getByRole("region", { name: "Context Activity" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Context Activity/ })).toBeTruthy()
   }, 30000)
 
   it("Use in AI: sends the conversation to the chosen app through Hubble for Chrome and keeps the reply as its extension", async () => {
@@ -183,10 +230,15 @@ describe("AI Extensions in a conversation", () => {
     await waitFor(() => expect(document.querySelector("[data-extension-detail]")?.textContent).toMatch(/Gemini Extension 01/))
     // Back on the conversation, the send is in its Context Activity, sent, with the chat it went to.
     await user.click(within(document.querySelector("[data-extension-detail]") as HTMLElement).getByRole("button", { name: /Building a SaaS product/ }))
-    const entry = (await screen.findByRole("region", { name: "Context Activity" })).querySelector(`[data-activity="${saved.id}"]`) as HTMLElement
+    const entry = (await openActivity(user)).querySelector(`[data-activity="${saved.id}"]`) as HTMLElement
     expect(entry.querySelector("[data-activity-destination]")?.textContent).toBe("Gemini")
     expect(entry.querySelector("[data-activity-status]")?.getAttribute("data-activity-status")).toBe("sent")
-    expect(entry.querySelector("[data-activity-destination-link]")).toBeTruthy()
+    expect(activityDetail().getAttribute("data-activity-detail")).toBe(saved.id)
+    expect(activityDetail().querySelector("[data-activity-destination-link]")).toBeTruthy()
+    // Back is the conversation, as it was left.
+    await user.click(screen.getByRole("button", { name: "Back to Building a SaaS product" }))
+    expect(document.querySelector("[data-context-activity-page]")).toBeNull()
+    expect(screen.getByRole("heading", { level: 2, name: "Building a SaaS product" })).toBeTruthy()
   }, 40000)
 
   it("says why a run failed, and Try again runs the same extension", async () => {
@@ -197,13 +249,13 @@ describe("AI Extensions in a conversation", () => {
     const user = userEvent.setup()
     render(<Harness initial={storeWith([failed])} />)
     await openConversation(user)
-    const section = await screen.findByRole("region", { name: "Context Activity" })
+    const sends = await openActivity(user)
     // Never sent: said as such, never as a send.
-    expect(section.querySelector("[data-activity-status]")?.getAttribute("data-activity-status")).toBe("failed")
-    expect(within(section).getByText("Not sent")).toBeTruthy()
-    expect(section.querySelector("[data-activity-problem]")?.textContent).toMatch(/Claude asked you to sign in/)
-    expect(section.querySelector("[data-activity-destination-link]")).toBeNull()
-    await user.click(within(section).getByRole("button", { name: "Details" }))
+    expect(sends.querySelector("[data-activity-status]")?.getAttribute("data-activity-status")).toBe("failed")
+    expect(sends.querySelector("[data-activity-status]")?.textContent).toBe("Not sent")
+    expect(sends.querySelector("[data-activity-problem]")?.textContent).toMatch(/Claude asked you to sign in/)
+    expect(activityDetail().querySelector("[data-activity-destination-link]")).toBeNull()
+    await user.click(within(activityDetail()).getByRole("button", { name: "Details" }))
     expect(screen.getByText(/Claude asked you to sign in/)).toBeTruthy()
     await user.click(screen.getByRole("button", { name: "Try again" }))
     await waitFor(() => expect(bridge.calls.filter((call) => call.action === "start_ai_handoff")).toHaveLength(1))

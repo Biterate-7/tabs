@@ -3,6 +3,7 @@ import { errorWords as transferErrorWords, TRANSFER_ERRORS } from "@/lib/ai-tran
 import { errorWords as contextTransferErrorWords } from "@/lib/context-transfer/words";
 import { refKey } from "@/lib/memory/items";
 import { aiProviderName } from "@/lib/providers/registry";
+import { sameResource } from "@/lib/resources/url";
 import type { AiExtension } from "@/lib/ai-extensions/types";
 import type { TransferError } from "@/lib/ai-transfer/protocol";
 import type { KnowledgeItemRef } from "@/lib/memory/items";
@@ -171,4 +172,101 @@ export function contextActivityOf(
     if (record.items.some((item) => refKey(item) === key)) entries.push(transmissionEntry(record, noun, options.running));
   }
   return entries.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : -1));
+}
+
+/**
+ * Whether a send reached the app — what the page's filter and each entry's
+ * status mark turn on. Only "sent" claims the app has it; a copy or a message
+ * left in the app's box is not sent.
+ */
+export type ActivityOutcome = "sent" | "in-progress" | "not-sent";
+
+export function activityOutcome(entry: Pick<ContextActivityEntry, "status">): ActivityOutcome {
+  if (entry.status === "sent") return "sent";
+  if (entry.status === "pending") return "in-progress";
+  return "not-sent";
+}
+
+/** The status in words: "Sent · reply saved", "Not sent", "Didn't finish". */
+export function statusWords(entry: Pick<ContextActivityEntry, "status" | "awaitingReply" | "reply">): string {
+  if (entry.status === "sent" && entry.awaitingReply) return "Sent · waiting for reply";
+  if (entry.status === "sent" && entry.reply) return "Sent · reply saved";
+  return STATUS_LABEL[entry.status];
+}
+
+/** What happened at the entry's moment: the app showed it sent, or Hubble only started it. */
+export function activityVerb(entry: Pick<ContextActivityEntry, "status">): string {
+  return entry.status === "sent" ? "Sent" : entry.status === "copied" ? "Copied" : entry.status === "prepared" ? "Placed" : "Started";
+}
+
+/** The moment an entry is listed at: when the app showed it sent, else when it started. */
+export function activityMoment(entry: Pick<ContextActivityEntry, "at" | "sentAt">): number {
+  return entry.sentAt ?? entry.at;
+}
+
+/** How the context left Hubble, in words. */
+export const CHANNEL_WORDS: Record<ContextActivityEntry["kind"], string> = {
+  extension: "AI Extension, through Hubble for Chrome",
+  transfer: "Hubble Desktop, through Hubble for Chrome",
+  browser: "Use in AI, through Hubble for Chrome",
+  copy: "Copy & open — pasted by you",
+};
+
+export type ActivityFilter = {
+  outcome: "all" | "sent" | "not-sent";
+  provider: AiProviderId | "all";
+  order: "newest" | "oldest";
+};
+
+export const NO_ACTIVITY_FILTER: ActivityFilter = { outcome: "all", provider: "all", order: "newest" };
+
+/** `entries` (newest first, as contextActivityOf gives them) narrowed and ordered. "Not sent" is everything the app doesn't have. */
+export function filterActivity(entries: readonly ContextActivityEntry[], filter: ActivityFilter): ContextActivityEntry[] {
+  const kept = entries.filter((entry) => {
+    if (filter.provider !== "all" && entry.provider !== filter.provider) return false;
+    if (filter.outcome === "sent") return activityOutcome(entry) === "sent";
+    if (filter.outcome === "not-sent") return activityOutcome(entry) !== "sent";
+    return true;
+  });
+  return filter.order === "oldest" ? kept.reverse() : kept;
+}
+
+export type ActivitySummary = {
+  total: number;
+  sent: number;
+  notSent: number;
+  latest?: ContextActivityEntry;
+  /** Each app sent to, the most recent first. */
+  providers: AiProviderId[];
+};
+
+export function summarizeActivity(entries: readonly ContextActivityEntry[]): ActivitySummary {
+  const sent = entries.filter((entry) => activityOutcome(entry) === "sent").length;
+  return {
+    total: entries.length,
+    sent,
+    notSent: entries.length - sent,
+    ...(entries[0] ? { latest: entries[0] } : {}),
+    providers: [...new Set(entries.map((entry) => entry.provider))],
+  };
+}
+
+/**
+ * The project item a send's reply was kept as (Continue in <app> saves it as a
+ * conversation of the project): by the id the run recorded, else the chat it
+ * was saved from. An AI Extension keeps its reply with itself, not as an item.
+ */
+export function replyItemOf(workspace: Pick<Workspace, "tabs" | "notes">, entry: Pick<ContextActivityEntry, "kind" | "reply" | "chatUrl">): KnowledgeItemRef | undefined {
+  if (!entry.reply || entry.kind === "extension") return undefined;
+  const id = entry.reply.itemId;
+  if (id) {
+    if (workspace.tabs.some((tab) => tab.id === id && tab.resource)) return { kind: "source", tabId: id };
+    if (workspace.notes?.some((note) => note.id === id)) return { kind: "note", noteId: id };
+  }
+  const chat = entry.chatUrl;
+  if (!chat) return undefined;
+  const tab = workspace.tabs.find((candidate) => candidate.resource?.kind === "conversation" && sameResource(candidate.url, chat));
+  if (tab) return { kind: "source", tabId: tab.id };
+  const note = workspace.notes?.find((candidate) => candidate.kind === "conversation" && candidate.sourceUrl !== undefined && sameResource(candidate.sourceUrl, chat));
+  return note ? { kind: "note", noteId: note.id } : undefined;
 }

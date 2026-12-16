@@ -362,11 +362,32 @@ Not done live:
 ## Context Activity: where a conversation's context has been sent
 
 Every send of a project's context to another AI app is kept with the
-project, and listed under each saved item it carried: a conversation's page
-(Conversations view), and a source's or note's dialog in its project. Each
-entry says which app, when, what was shared (whole conversation, selected
-items, project context — the exact text on request), what became of it, and
-opens the chat it went to when the app gave one.
+project, and shown for each saved item it carried on a page of its own:
+**Context Activity**. A conversation's page (Conversations view) and a
+source's or note's details in its project show only a one-line summary
+(`ContextActivityLink`: how many sends, the latest, how many weren't sent)
+that opens the page.
+
+The page is a compact list beside one open send. Each row says which app,
+when, its status (a mark and words, so sent and not-sent never rest on colour
+alone), what was shared and, if it went wrong, why. The open send has its
+facts, the exact text that went and the reply that came back — each in a box
+that scrolls on its own — and its actions: Open in <app>, Open reply, Details
+(an AI Extension that didn't finish, for Try again) and Use in AI. Filters
+(Sent / Not sent, by app) and order (newest or oldest first); ↑/↓ or j/k move
+through the list. Below `lg` the list and the open send take the screen in
+turn.
+
+```
+navigation (AppShell)
+─────────────────────
+ContextActivityLink ──nav.open(target)──▶ activityPage state ─▶ <ContextActivityPage>
+                                          the view it came from stays mounted, hidden
+                                          (ViewCoveredProvider: its shortcuts and drops pause)
+Back ─▶ activityPage = null ─▶ that view as it was left, at its scroll position;
+        opened from a dialog → focusItem reopens the item's details
+the rail, the palette, any link (setView) ─▶ leaves the page
+```
 
 ```
 send path                         record                               status it can claim
@@ -382,8 +403,10 @@ Copy & open                       contextTransmissions, id = cpy_ id   copied �
 |---|---|
 | The record, its rules (one per run id, sent stays sent, items only add up), re-reading on load, pruning | `src/lib/context-activity/types.ts`, `store.ts` |
 | Each run → its record; the store access AppShell sets; which sends this window is running | `src/lib/context-activity/recorder.ts` |
-| One item's activity: AI Extensions + transmissions, newest first, status words | `src/lib/context-activity/activity.ts` |
-| The section | `src/components/conversations/context-activity.tsx` |
+| One item's activity: AI Extensions + transmissions, newest first, status words, outcome, filters, where a reply was kept | `src/lib/context-activity/activity.ts` |
+| The summary link, the navigation context, status marks | `src/components/conversations/context-activity.tsx` |
+| The page | `src/components/conversations/context-activity-page.tsx` |
+| Pushing it over a view, Back | `src/components/app-shell.tsx` (`activityPage`), `src/hooks/use-view-covered.ts` |
 
 - **Recorded from inside each run**, never by the screen: the context-transfer
   runner's `record` dep (every change once its message exists),

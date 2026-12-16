@@ -8,10 +8,9 @@ import { ConversationView, captureLine } from "@/components/memory/conversation-
 import { ProviderMark } from "@/components/memory/provider-mark"
 import { FactRow, RelationRow, confidenceWords } from "./parts"
 import { AiExtensionDetail, threadSize } from "./ai-extensions"
-import { ContextActivity } from "./context-activity"
+import { ContextActivityLink } from "./context-activity"
 import { ExtendInAiDialog } from "./extend-in-ai-dialog"
 import { extensionsOfParent } from "@/lib/ai-extensions/store"
-import { refKey } from "@/lib/memory/items"
 import type { AiExtensionFocus } from "@/lib/ai-extensions/types"
 import type { MeaningMatch } from "./parts"
 import { relevantConversations } from "@/lib/conversations/intelligence/retrieve"
@@ -239,17 +238,8 @@ export function ConversationDetail({
       ) : (
       <>
       {workspace && (
-        <ContextActivity
-          workspace={workspace}
-          item={record.ref}
-          noun="conversation"
-          onOpenUrl={onOpenUrl}
-          onOpenExtension={(extension) => {
-            // Its own extension opens here; one it went along with opens in the conversation it extends.
-            if (refKey(extension.parent) === refKey(record.ref)) setExtensionId(extension.id)
-            else onOpenRecord(`${record.workspaceId}:${refKey(extension.parent)}`)
-          }}
-        />
+        // Where this conversation has been sent: a page of its own, which comes back here as it was.
+        <ContextActivityLink workspace={workspace} item={record.ref} noun="conversation" backLabel={record.title} />
       )}
 
       <SegmentedControl

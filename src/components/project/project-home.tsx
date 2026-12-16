@@ -36,6 +36,7 @@ import { ProjectDropOverlay, useExternalDrop } from "./project-drop-zone"
 import { SourceKindIcon } from "./source-status"
 import { useProjectActivity } from "@/hooks/use-project-activity"
 import { useProjectContents } from "@/hooks/use-project-contents"
+import { useViewCovered } from "@/hooks/use-view-covered"
 import { subjectName } from "@/lib/product/subjects"
 import { describeLocation, markMatches, searchProject, searchTerms } from "@/lib/resources/search"
 import { formatTimestamp } from "@/lib/resources/transcript"
@@ -223,7 +224,9 @@ export function ProjectHome(props: ProjectHomeProps) {
       setDropNotice("That couldn't be added. Try a link instead.")
     }
   }
-  const { active } = useExternalDrop({ enabled: true, onDrop: handleDrop })
+  // Hidden under Context Activity, the project takes no drops: they would land somewhere off screen.
+  const covered = useViewCovered()
+  const { active } = useExternalDrop({ enabled: !covered, onDrop: handleDrop })
 
   const tabOfItem = (item: KnowledgeItem) => (item.ref.kind === "source" ? tabById.get(item.ref.tabId) : undefined)
   const filterCounts = new Map(FILTERS.map((entry) => [entry.id, items.filter((item) => entry.matches(item, tabOfItem(item))).length]))

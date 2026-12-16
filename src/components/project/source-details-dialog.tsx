@@ -12,8 +12,7 @@ import { captureLine, ConversationView } from "@/components/memory/conversation-
 import { ProviderBadge } from "@/components/memory/provider-mark"
 import { useMemoryActions } from "@/components/memory/memory-actions"
 import { GetExtensionButton, useSaveFromAiState } from "@/components/memory/save-from-ai"
-import { ContextActivity } from "@/components/conversations/context-activity"
-import { openExternal } from "@/lib/platform"
+import { ContextActivityLink } from "@/components/conversations/context-activity"
 import { aiProviderName, providerOfUrl } from "@/lib/providers/registry"
 import { isDesktop } from "@/lib/platform/detect"
 import { getContent } from "@/lib/resources/content-store"
@@ -200,6 +199,18 @@ export function SourceDetailsDialog({
             <SourceStatus resource={resource} />
           </div>
 
+          {/* Where this source has been sent: a page of its own, so a long history never stretches these details. */}
+          {workspace && (
+            <ContextActivityLink
+              workspace={workspace}
+              item={{ kind: "source", tabId: tab.id }}
+              noun={isConversation ? "conversation" : "source"}
+              backLabel={tab.title?.trim() || tab.domain}
+              reopen
+              onNavigate={() => onOpenChange(false)}
+            />
+          )}
+
           {isYouTube && (
             <VideoTranscript
               tab={tab}
@@ -275,9 +286,6 @@ export function SourceDetailsDialog({
                 </Button>
               </div>
             </section>
-          )}
-          {workspace && (
-            <ContextActivity workspace={workspace} item={{ kind: "source", tabId: tab.id }} noun={isConversation ? "conversation" : "source"} onOpenUrl={(url) => void openExternal(url).catch(() => undefined)} />
           )}
           {message && (
             <p role="status" className="text-body-sm text-muted-foreground">
